@@ -79,3 +79,13 @@
   пишет WAV 16 740 Гц и распознаёт его small-моделью Vosk.
 - README: добавлен раздел проверки после прошивки (`tools/check_esp32.py`),
   уточнён запуск GUI на :8078 и актуальный размер бинарника.
+
+### 2026-12-19 — прошивка через свой супервизор
+- `2_flash.sh` переведён на прямой `esptool` с параметрами
+  `FLASH_BAUD`, `FLASH_BEFORE`, `FLASH_AFTER`, `FLASH_NO_STUB`, `FLASH_EXTRA`;
+  локальные настройки можно класть в `02_firmware/flash_opts.env` (в git не входит).
+- Попытка прошивки через `/api/flash` супервизора `:8095`: ESP32-S3 определился
+  (MAC c4:9e:7e:23:de:68), flash стёрт, bootloader записан, но затем
+  USB Serial/JTAG отвалился с «device reports readiness to read but returned no data».
+  Автоматический reset после этого не подключается (115200, no-stub, no-reset
+  проверены) — нужен ручной перевод в download mode (BOOT + RESET).

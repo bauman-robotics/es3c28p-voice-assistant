@@ -39,3 +39,6 @@ sdkconfig.old
 
 # === ESP-IDF (локальные файлы сборки) ===
 02_firmware/sdkconfig
+
+# локальные настройки прошивки
+02_firmware/flash_opts.env

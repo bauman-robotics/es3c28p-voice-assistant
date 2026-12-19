@@ -65,6 +65,7 @@ PHRASES_JSON = PHRASES_DIR / "phrases.json"
 SPEAKER_CFG = PROJ / "data" / "speaker_settings.json"
 SPEAKER_ENGINES = ("piper", "yandex")
 SPEAKER_LOCK = asyncio.Lock()
+_board_rate: int | None = None
 _MIC_LINE = re.compile(r"^M((?:[0-9A-Fa-f]{4})+)$")
 
 # Частота дискретизации микрофона: не 16000, а измеренная. Делитель I2S
@@ -563,6 +564,8 @@ async def _audio_params(port: str) -> dict:
                 "text": text[-200:]}
     rate = int(m.group(1))
     vol = int(m.group(3)) if m.group(3) is not None else 70
+    global _board_rate
+    _board_rate = rate
     return {"ok": True, "rate": rate, "notch": bool(int(m.group(2))),
             "volume": vol, "notch_possible": rate > 16000}
 
@@ -673,6 +676,11 @@ async def _send_audio(port: str, pcm: bytes, rate: int) -> None:
                   {"port": port, "baud": BAUD, "hex": end.hex()}, timeout=30)
     if not r.get("ok", False):
         raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
+    # Кольцевой буфер платы (16 384 отсчёта) может доигрывать ещё до
+    # ~0,7–1,2 с после последнего кадра. Не начинаем следующий синтез и не
+    # шлём CMD:audioparams, пока он не доиграет: иначе команда попадает в
+    # занятый приёмник и теряется.
+    await asyncio.sleep(16384.0 / max(1, int(rate)) + 0.15)
 
 
 @app.get("/api/speaker/phrases")
@@ -688,10 +696,13 @@ async def api_speaker_phrases() -> dict:
 
 async def _play_samples(port: str, x, src_rate: int, phrase_id: str,
                         engine: str, source: str) -> dict:
-    params = await _audio_params(port)
-    if not params.get("ok"):
-        return params
-    board_rate = int(params["rate"])
+    global _board_rate
+    board_rate = _board_rate
+    if board_rate is None:
+        params = await _audio_params(port)
+        if not params.get("ok"):
+            return params
+        board_rate = int(params["rate"])
     if src_rate != board_rate:
         from assistant import resample
         x = resample(x, src_rate, board_rate)

@@ -84,9 +84,12 @@ static void emit_sample(int16_t v)
 
 static void feed_input(int16_t sample)
 {
-    /* Цифровое усиление 2^shift, как CMD:micgain в STM32-протоколе. */
+    /* ES8311 уже даёт +30 дБ аппаратного усиления микрофона (как в
+     * референсе xiaozhi для ES3C28P). Протокольное CMD:micgain 0..6
+     * сохраняет прежнюю шкалу x1..x64: gain=5 — это x32 суммарно, т.е.
+     * аппаратные +30 дБ и software shift=0. */
     int32_t v = sample;
-    int shift = s_gain_shift;
+    int shift = s_gain_shift - 5;
     if (shift > 0) {
         v <<= shift;
     } else if (shift < 0) {
@@ -227,6 +230,12 @@ void audio_init(void)
         return;
     }
 
+    /* Как в референсе платы: удерживаем цифровые блоки ES8311 в сбросе
+     * перед инициализацией, иначе первый I2C-обмен бывает нестабилен. */
+    uint8_t reset_val = 0x1F;
+    ctrl_if->write_reg(ctrl_if, 0x00, 1, &reset_val, 1);
+    vTaskDelay(pdMS_TO_TICKS(5));
+
     es8311_codec_cfg_t es_cfg = {
         .ctrl_if = ctrl_if,
         .gpio_if = gpio_if,
@@ -269,7 +278,7 @@ void audio_init(void)
         ESP_LOGE(TAG, "codec open: %d", ret);
         return;
     }
-    esp_codec_dev_set_in_gain(s_codec, 0.0f);
+    esp_codec_dev_set_in_gain(s_codec, 30.0f);   /* +30 дБ: уровень как у INMP441 */
     esp_codec_dev_set_out_vol(s_codec, 70);
 
     /* esp_codec_dev_open() уже включает оба I2S-канала (TX и RX),

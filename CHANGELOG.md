@@ -15,3 +15,11 @@
 - Приняты конвенции из `09_agent_skills_36_I2c_T_sensor`: русский язык,
   CHANGELOG и коммит после каждой правки, отчёты с таблицами в `.txt`,
   без симлинков, зависимости проекта — в `.venv` внутри проекта.
+
+### 2026-12-19 — каркас ESP-IDF
+- Добавлен проект `02_firmware/` для ESP32-S3 (ESP-IDF v5.5.6):
+  `CMakeLists.txt`, `partitions.csv`, `sdkconfig.defaults`.
+- Зафиксированы пины ES3C28P, инициализация I2C, управление усилителем (GPIO1).
+- Добавлены COBS-кодек и стартовый `main.c` с USB Serial/JTAG эхом.
+- Целевые managed-компоненты: `lvgl 9.2`, `esp_lcd_ili9341`,
+  `esp_lcd_touch_ft5x06`, `esp_codec_dev`.

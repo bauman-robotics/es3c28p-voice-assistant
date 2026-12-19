@@ -36,3 +36,6 @@ sdkconfig.old
 
 # === внутренние заметки агентов ===
 09_agent_skills_*/
+
+# === ESP-IDF (локальные файлы сборки) ===
+02_firmware/sdkconfig

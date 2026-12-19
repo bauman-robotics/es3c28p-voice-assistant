@@ -66,6 +66,7 @@
       <button class="danger" onclick="stopSupervisor()">■ Остановить супервизор</button>
       <button class="ghost" onclick="closeBoardWindows()">✕ Закрыть окна плат</button>
       <button class="ghost" onclick="refreshAll()">⟳ Обновить</button>
+      <button class="ghost" onclick="copyProjectPath()">📋 Копировать путь к проекту</button>
       <a class="btn ghost" href="/api" target="_blank" rel="noopener">API JSON</a>
     </div>
     <div id="message"></div>
@@ -193,6 +194,34 @@ function openWindow(board) {
   if (svc && svc.url) window.open(svc.url, '_blank', 'noopener');
 }
 async function refreshAll() { await refreshStatus(); await refreshServices(); }
+async function copyProjectPath() {
+  let text = '';
+  try {
+    const s = await j('/api/status');
+    text = s.project || '';
+  } catch (e) {}
+  if (!text) {
+    $('message').textContent = 'путь к проекту не получен';
+    return;
+  }
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    $('message').textContent = 'путь скопирован: ' + text;
+  } catch (e) {
+    $('message').textContent = 'не удалось скопировать путь';
+  }
+}
 async function restartSupervisor() {
   if (!confirm('Перезапустить супервизор?')) return;
   await fetch('/api/restart', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});

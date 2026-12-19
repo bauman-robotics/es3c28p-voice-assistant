@@ -15,6 +15,13 @@ void audio_mic_set_stream(bool on);
 void audio_mic_set_gain(int shift);
 int audio_mic_get_gain(void);
 
+/* Runtime-настройки тракта (команды audiorate/audionotch/audioparams). */
+int audio_get_input_rate(void);
+bool audio_set_input_rate(int rate);
+bool audio_get_notch(void);
+bool audio_set_notch(bool on);
+void audio_report_params(void);
+
 void audio_mic_report_seq(void);
 void audio_mic_report_level(void);
 

@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -18,7 +19,6 @@
 static const char *TAG = "audio";
 
 #define STREAM_RATE         16740.0
-#define STREAM_STEP         ((double)AUDIO_IN_RATE / STREAM_RATE)
 #define MIC_BLOCK           512
 #define MIC_LINE_SAMPLES    64
 #define LEVEL_BUF_SIZE      4096
@@ -26,11 +26,15 @@ static const char *TAG = "audio";
 static i2s_chan_handle_t s_tx;
 static i2s_chan_handle_t s_rx;
 static esp_codec_dev_handle_t s_codec;
+static SemaphoreHandle_t s_codec_lock;
 
 static volatile bool s_mic_run;
 static volatile bool s_stream_on;
 static volatile bool s_restart;
 static volatile int s_gain_shift = 5;     /* x32, как в STM32-протоколе */
+static volatile int s_in_rate = AUDIO_IN_RATE;
+static double s_stream_step = (double)AUDIO_IN_RATE / STREAM_RATE;
+static volatile bool s_notch_enable = (MIC_NOTCH_8K != 0);
 
 static volatile uint32_t s_ht;
 static volatile uint32_t s_tc;
@@ -82,7 +86,6 @@ static void emit_sample(int16_t v)
     }
 }
 
-#if MIC_NOTCH_8K
 /* Узкий notch на 8 кГц: на плате ES3C28P в спектре ES8311 видна
  * постоянная составляющая 8 кГц. При 24 кГц её ещё можно вырезать
  * биквадом; при 16 кГц 8 кГц — это уже Найквист, фильтр невозможен. */
@@ -91,12 +94,12 @@ static float notch_x1, notch_x2, notch_y1, notch_y2;
 
 static void notch_init(void)
 {
-    if (AUDIO_IN_RATE <= 16000) {
+    if (s_in_rate <= 16000) {
         notch_b0 = 1.0f;
         notch_b1 = notch_b2 = notch_a1 = notch_a2 = 0.0f;
         return;
     }
-    const float fs = (float)AUDIO_IN_RATE;
+    const float fs = (float)s_in_rate;
     const float f0 = 8000.0f;
     const float q = 8.0f;
     const float w0 = 2.0f * (float)M_PI * f0 / fs;
@@ -122,7 +125,6 @@ static inline int16_t notch_apply(int16_t x)
     if (y < -32768.0f) y = -32768.0f;
     return (int16_t)y;
 }
-#endif
 
 static void feed_input(int16_t sample)
 {
@@ -144,9 +146,9 @@ static void feed_input(int16_t sample)
         v = -32768;
     }
     int16_t cur = (int16_t)v;
-#if MIC_NOTCH_8K
-    cur = notch_apply(cur);
-#endif
+    if (s_notch_enable) {
+        cur = notch_apply(cur);
+    }
 
     if (!s_have_prev) {
         s_prev = cur;
@@ -160,7 +162,7 @@ static void feed_input(int16_t sample)
         if (out > 32767) out = 32767;
         if (out < -32768) out = -32768;
         emit_sample((int16_t)out);
-        s_frac += STREAM_STEP;
+        s_frac += s_stream_step;
     }
     s_frac -= 1.0;
     s_prev = cur;
@@ -197,8 +199,10 @@ static void mic_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
+        xSemaphoreTake(s_codec_lock, portMAX_DELAY);
         int ret = esp_codec_dev_read(s_codec, in, (int)sizeof(in));
         if (ret != ESP_CODEC_DEV_OK) {
+            xSemaphoreGive(s_codec_lock);
             ESP_LOGW(TAG, "codec read: %d", ret);
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
@@ -217,19 +221,28 @@ static void mic_task(void *arg)
             sum += v * v;
         }
         s_last_level = (int)sqrt((double)sum / n);
+        xSemaphoreGive(s_codec_lock);
     }
 }
 
 void audio_init(void)
 {
     board_pa_set(false);
+    s_in_rate = AUDIO_IN_RATE;
+    s_stream_step = (double)AUDIO_IN_RATE / STREAM_RATE;
+    s_notch_enable = (MIC_NOTCH_8K != 0);
+    s_codec_lock = xSemaphoreCreateMutex();
+    if (!s_codec_lock) {
+        ESP_LOGE(TAG, "нет мьютекса кодека");
+        return;
+    }
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
     ESP_ERROR_CHECK(i2s_new_channel(&chan_cfg, &s_tx, &s_rx));
 
     i2s_std_config_t std_cfg = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_IN_RATE),
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(s_in_rate),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
                                                        I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
@@ -316,7 +329,7 @@ void audio_init(void)
         .bits_per_sample = 16,
         .channel = 1,
         .channel_mask = 0,
-        .sample_rate = AUDIO_IN_RATE,
+        .sample_rate = s_in_rate,
         .mclk_multiple = 0,
     };
     int ret = esp_codec_dev_open(s_codec, &fs);
@@ -329,12 +342,13 @@ void audio_init(void)
 
     /* esp_codec_dev_open() уже включает оба I2S-канала (TX и RX),
      * повторный i2s_channel_enable() возвращает ESP_ERR_INVALID_STATE. */
-#if MIC_NOTCH_8K
+    if (s_in_rate <= 16000) {
+        s_notch_enable = false;
+    }
     notch_init();
-#endif
 
     xTaskCreate(mic_task, "mic", 8192, NULL, 5, NULL);
-    ESP_LOGI(TAG, "ES8311/I2S init ok (%d Hz, stream %.0f Hz)", AUDIO_IN_RATE, STREAM_RATE);
+    ESP_LOGI(TAG, "ES8311/I2S init ok (%d Hz, stream %.0f Hz)", s_in_rate, STREAM_RATE);
 }
 
 void audio_mic_run(bool on)
@@ -346,7 +360,9 @@ void audio_mic_run(bool on)
         }
         s_mic_run = true;
         s_restart = true;
-        proto_send_line("[MIC] приём по DMA идёт: I2S 16 кГц, такт идёт. Стоп: CMD:micstop");
+        char b[96];
+        snprintf(b, sizeof(b), "[MIC] приём по DMA идёт: I2S %d Гц, такт идёт. Стоп: CMD:micstop", s_in_rate);
+        proto_send_line(b);
     } else {
         s_mic_run = false;
         s_stream_on = false;
@@ -388,6 +404,86 @@ void audio_mic_set_gain(int shift)
 int audio_mic_get_gain(void)
 {
     return s_gain_shift;
+}
+
+int audio_get_input_rate(void)
+{
+    return s_in_rate;
+}
+
+bool audio_get_notch(void)
+{
+    return s_notch_enable;
+}
+
+bool audio_set_input_rate(int rate)
+{
+    if (rate != 16000 && rate != 24000) {
+        return false;
+    }
+    if (!s_codec || !s_codec_lock) {
+        return false;
+    }
+    if (rate == s_in_rate) {
+        return true;
+    }
+    xSemaphoreTake(s_codec_lock, portMAX_DELAY);
+    int old_rate = s_in_rate;
+    esp_codec_dev_close(s_codec);
+    esp_codec_dev_sample_info_t fs = {
+        .bits_per_sample = 16,
+        .channel = 1,
+        .channel_mask = 0,
+        .sample_rate = rate,
+        .mclk_multiple = 0,
+    };
+    int ret = esp_codec_dev_open(s_codec, &fs);
+    if (ret != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "codec open %d Hz: %d", rate, ret);
+        /* Попробовать вернуть старую частоту, чтобы микрофон не остался мёртвым. */
+        fs.sample_rate = old_rate;
+        if (esp_codec_dev_open(s_codec, &fs) == ESP_CODEC_DEV_OK) {
+            esp_codec_dev_set_in_gain(s_codec, (float)MIC_HW_GAIN_DB);
+            esp_codec_dev_set_out_vol(s_codec, 70);
+        }
+        xSemaphoreGive(s_codec_lock);
+        return false;
+    }
+    esp_codec_dev_set_in_gain(s_codec, (float)MIC_HW_GAIN_DB);
+    esp_codec_dev_set_out_vol(s_codec, 70);
+    s_in_rate = rate;
+    s_stream_step = (double)rate / STREAM_RATE;
+    if (rate <= 16000) {
+        s_notch_enable = false;
+    }
+    s_restart = true;
+    notch_init();
+    xSemaphoreGive(s_codec_lock);
+    return true;
+}
+
+bool audio_set_notch(bool on)
+{
+    if (on && s_in_rate <= 16000) {
+        return false;
+    }
+    if (!s_codec_lock) {
+        return false;
+    }
+    xSemaphoreTake(s_codec_lock, portMAX_DELAY);
+    s_notch_enable = on;
+    if (on) {
+        notch_init();
+    }
+    xSemaphoreGive(s_codec_lock);
+    return true;
+}
+
+void audio_report_params(void)
+{
+    char b[80];
+    snprintf(b, sizeof(b), "[AUDIO] rate=%d notch=%d", s_in_rate, s_notch_enable ? 1 : 0);
+    proto_send_line(b);
 }
 
 void audio_mic_report_seq(void)

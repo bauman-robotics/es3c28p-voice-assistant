@@ -298,7 +298,20 @@
       <div class="card">
         <h2>Микрофон ES8311 + MEMS</h2>
         <p class="muted">I2S: MCLK=4, BCLK=5, DIN=6, WS=7, DOUT=8; ES8311 на I2C 15/16,
-           усилитель PA_EN=1. Такт 16 кГц, поток на хост — 16 740 Гц.</p>
+           усилитель PA_EN=1. Поток на хост — 16 740 Гц.</p>
+
+        <div class="row" style="margin-top:10px">
+          <span class="muted">ESP32 I2S:</span>
+          <button class="ghost" id="aud-rate-16" onclick="setAudioRate(16000)">16 кГц</button>
+          <button class="ghost" id="aud-rate-24" onclick="setAudioRate(24000)">24 кГц</button>
+          <button class="ghost" id="aud-notch-on" onclick="setAudioNotch(1)">Notch 8k вкл</button>
+          <button class="ghost" id="aud-notch-off" onclick="setAudioNotch(0)">Notch 8k выкл</button>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <span class="muted" id="audio-state">…</span>
+        </div>
+        <p class="muted">Переключается на лету; после перезагрузки вернутся значения
+          из <code>02_firmware/main/app_config.h</code>.</p>
 
         <div class="row">
           <label>Усиление
@@ -490,7 +503,7 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
     sec.classList.toggle('hidden', sec.id !== 'tab-' + t.dataset.tab);
   });
   if (t.dataset.tab === 'img') loadImages();
-  if (t.dataset.tab === 'mic') micRefresh();
+  if (t.dataset.tab === 'mic') { micRefresh(); audioRefresh(); }
   if (t.dataset.tab === 'cam') loadState();
   if (t.dataset.tab === 'ref') loadCommands();
   if (t.dataset.tab === 'readme') loadReadme();
@@ -1144,6 +1157,50 @@ function micSetFill(dbfs) {
   const pct = Math.max(0, Math.min(100, (dbfs + 60) / 60 * 100));
   f.style.width = pct + '%';
   f.className = 'meter-fill' + (dbfs > -1.5 ? ' clip' : dbfs > -9 ? ' hot' : '');
+}
+
+function audioRender(s) {
+  const st = document.getElementById('audio-state');
+  if (!st) return;
+  if (!s || !s.rate) { st.textContent = 'состояние аудио не получено'; return; }
+  const notch = s.notch ? 'вкл' : 'выкл';
+  let txt = (s.rate / 1000) + ' кГц · notch 8k: ' + notch;
+  if (s.rate <= 16000) txt += ' (notch недоступен на 16 кГц)';
+  st.textContent = txt;
+  const on = document.getElementById('aud-notch-on');
+  if (on) on.disabled = !s.notch_possible;
+}
+
+async function audioRefresh() {
+  try {
+    const r = await api('/api/audio/settings', null, 'GET');
+    audioRender(r);
+  } catch (e) {
+    const st = document.getElementById('audio-state');
+    if (st) st.textContent = 'нет связи с платой';
+  }
+}
+
+async function setAudioRate(rate) {
+  try {
+    const r = await api('/api/audio/settings', {rate});
+    audioRender(r);
+    if (!r.ok) {
+      const st = document.getElementById('audio-state');
+      if (st) st.textContent = 'ошибка: ' + (r.detail || '?');
+    }
+  } catch (e) {}
+}
+
+async function setAudioNotch(on) {
+  try {
+    const r = await api('/api/audio/settings', {notch: !!on});
+    audioRender(r);
+    if (!r.ok) {
+      const st = document.getElementById('audio-state');
+      if (st) st.textContent = 'ошибка: ' + (r.detail || '?');
+    }
+  } catch (e) {}
 }
 
 async function micLevelOnce() {

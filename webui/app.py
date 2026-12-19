@@ -236,6 +236,11 @@ class MicLevelBody(BaseModel):
     gain: int | None = None
 
 
+class AudioBody(BaseModel):
+    rate: int | None = None
+    notch: bool | None = None
+
+
 class CfgBody(BaseModel):
     name: str
     value: str
@@ -522,6 +527,38 @@ async def api_mic_level(body: MicLevelBody) -> dict:
         return {"ok": False, "detail": "плата не ответила на CMD:mic",
                 "text": text[-200:]}
     return {"ok": True, **lvl}
+
+
+async def _audio_params(port: str) -> dict:
+    text = await mic_send(port, "CMD:audioparams", "[AUDIO]", timeout=4.0)
+    m = re.search(r"rate=(\d+)\s+notch=([01])", text)
+    if not m:
+        return {"ok": False, "detail": "плата не ответила на CMD:audioparams",
+                "text": text[-200:]}
+    rate = int(m.group(1))
+    return {"ok": True, "rate": rate, "notch": bool(int(m.group(2))),
+            "notch_possible": rate > 16000}
+
+
+@app.get("/api/audio/settings")
+async def api_audio_settings() -> dict:
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта")
+    return await _audio_params(port)
+
+
+@app.post("/api/audio/settings")
+async def api_audio_set(body: AudioBody) -> dict:
+    """Сменить частоту I2S и/или notch на плате на лету (runtime)."""
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта")
+    if body.rate is not None:
+        await mic_send(port, f"CMD:audiorate {int(body.rate)}", "[AUDIO]", timeout=5.0)
+    if body.notch is not None:
+        await mic_send(port, f"CMD:audionotch {1 if body.notch else 0}", "[AUDIO]", timeout=5.0)
+    return await _audio_params(port)
 
 
 @app.post("/api/mic/record")
@@ -1016,6 +1053,9 @@ COMMANDS: list[tuple[str, str]] = [
     ("imgend", "завершить приём картинки"),
     ("fillcolor RRGGBB", "залить экран цветом RGB565"),
     ("audio", "экран визуализации звука"),
+    ("audioparams", "текущие rate/notch аудиотракта"),
+    ("audiorate 16000|24000", "частота I2S на лету"),
+    ("audionotch 0|1", "notch 8 кГц на лету (только 24 кГц)"),
     ("audioviz N", "вариант 0 осц, 1 спектр, 2 зеркальный, 3 оба, 4 без"),
     ("audioperiod N", "период кадров визуализации, мс"),
     ("audiotime", "статистика кадров визуализации"),

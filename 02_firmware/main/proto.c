@@ -294,6 +294,44 @@ static void handle_cmd(const char *cmd)
     if (strcmp(cmd, "text") == 0) { ui_show_bigtext(); proto_send_line("[CMD] bigtext"); return; }
     if (strcmp(cmd, "asr") == 0) { ui_show_asr(); proto_send_line("[CMD] ассистент"); return; }
     if (strcmp(cmd, "audio") == 0) { ui_show_audio(); proto_send_line("[CMD] аудио"); return; }
+    if (strcmp(cmd, "audioparams") == 0) {
+        audio_report_params();
+        return;
+    }
+    if (strncmp(cmd, "audiorate", 9) == 0) {
+        const char *arg = cmd + 9;
+        while (*arg == ' ') arg++;
+        if (!*arg) {
+            audio_report_params();
+            return;
+        }
+        int rate = atoi(arg);
+        if (rate != 16000 && rate != 24000) {
+            proto_send_line("[AUDIO] rate: нужно 16000 или 24000");
+            return;
+        }
+        if (audio_set_input_rate(rate)) {
+            audio_report_params();
+        } else {
+            proto_send_line("[AUDIO] не удалось сменить частоту");
+        }
+        return;
+    }
+    if (strncmp(cmd, "audionotch", 10) == 0) {
+        const char *arg = cmd + 10;
+        while (*arg == ' ') arg++;
+        if (!*arg) {
+            audio_report_params();
+            return;
+        }
+        int on = atoi(arg) ? 1 : 0;
+        if (audio_set_notch(on)) {
+            audio_report_params();
+        } else {
+            proto_send_line("[AUDIO] notch доступен только на 24 кГц");
+        }
+        return;
+    }
     if (strncmp(cmd, "audioviz", 8) == 0) {
         int mode = atoi(cmd + 8);
         ui_audio_set_mode(mode);

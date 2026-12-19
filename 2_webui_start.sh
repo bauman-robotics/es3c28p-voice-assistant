@@ -21,6 +21,10 @@ LOG="$HERE/webui/logs/webui.log"
 PID="$HERE/webui/run/webui.pid"
 mkdir -p "$HERE/webui/logs" "$HERE/webui/run"
 
+if curl -sf --max-time 2 "http://127.0.0.1:$PORT/api/state" >/dev/null 2>&1; then
+  echo "уже запущен на :$PORT"
+  exit 0
+fi
 if [[ -f "$PID" ]] && kill -0 "$(cat "$PID")" 2>/dev/null; then
   echo "уже запущен, pid $(cat "$PID")"
   exit 0

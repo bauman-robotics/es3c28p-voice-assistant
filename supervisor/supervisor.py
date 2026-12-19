@@ -523,6 +523,68 @@ def flash(body: dict) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# Управление GUI и перезапуск супервизора
+# --------------------------------------------------------------------------- #
+def _run_root_script(name: str, env: dict | None = None, timeout: int = 90) -> dict:
+    script = PROJ / name
+    if not script.is_file():
+        return {"ok": False, "detail": f"нет {script}"}
+    e = os.environ.copy()
+    if env:
+        e.update({k: str(v) for k, v in env.items()})
+    try:
+        r = subprocess.run(["bash", str(script)], cwd=str(PROJ), env=e,
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "detail": f"{name}: таймаут {timeout} с"}
+    except FileNotFoundError:
+        return {"ok": False, "detail": f"нет bash или {name}"}
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
+    return {"ok": r.returncode == 0, "rc": r.returncode, "detail": out[-2000:]}
+
+
+def webui_control(action: str, body: dict | None = None) -> dict:
+    """start/stop/restart веб-интерфейса (скрипты 2_webui_start/3_webui_stop)."""
+    body = body or {}
+    port = body.get("port") or os.environ.get("WEBUI_PORT", "8078")
+    env = {"WEBUI_PORT": str(port)}
+    results: list[dict] = []
+    if action in ("stop", "restart"):
+        results.append({"stop": _run_root_script("3_webui_stop.sh", env, 60)})
+    if action in ("start", "restart"):
+        results.append({"start": _run_root_script("2_webui_start.sh", env, 90)})
+    ok = all(x[next(iter(x))]["ok"] for x in results)
+    log_event(f"webui/{action}", ok, f"port={port} {results}")
+    return {"ok": ok, "action": action, "port": str(port), "steps": results}
+
+
+def restart_supervisor() -> dict:
+    """В фоне перезапустить текущий супервизор через 1_supervisor_start.sh.
+
+    Скрипт стартует в новой сессии, чтобы пережить SIGTERM текущему процессу;
+    новый процесс наследует доступ к /dev (его запускает уже работающий
+    супервизор, а не песочница агента).
+    """
+    script = PROJ / "1_supervisor_start.sh"
+    if not script.is_file():
+        return {"ok": False, "detail": f"нет {script}"}
+    env = os.environ.copy()
+    if ARGS is not None:
+        env["SUP_PORT"] = str(ARGS.port)
+    try:
+        subprocess.Popen(
+            ["bash", "-c", 'sleep 1; exec bash "$1"', "_", str(script)],
+            cwd=str(PROJ), env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
+    log_event("restart", True, str(script))
+    return {"ok": True, "detail": "перезапуск запущен (через 1 с)"}
+
+
+# --------------------------------------------------------------------------- #
 # HTTP
 # --------------------------------------------------------------------------- #
 def status() -> dict:
@@ -1257,12 +1319,16 @@ ROUTES = [
     ("POST", "/api/uart/pull", "{port,baud,from} — забрать накопленное с смещения"),
     ("POST", "/api/build", "сборка ESP-IDF (02_firmware/scripts/1_build.sh)"),
     ("POST", "/api/flash", "{build,port?} — собрать и прошить ESP32 через USB"),
+    ("POST", "/api/restart", "перезапустить супервизор (в фоне, через 1 с)"),
+    ("POST", "/api/webui/start", "{port?} — запустить веб-интерфейс"),
+    ("POST", "/api/webui/stop", "{port?} — остановить веб-интерфейс"),
+    ("POST", "/api/webui/restart", "{port?} — перезапустить веб-интерфейс"),
     ("POST", "/api/shutdown", "остановить супервизор"),
 ]
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "STM32Supervisor/1.0"
+    server_version = "ES3C28PSupervisor/1.0"
     protocol_version = "HTTP/1.1"
 
     # ---------------------------------------------------------------- helpers
@@ -1299,7 +1365,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path.rstrip("/") or "/"
         try:
             if method == "GET" and path == "/":
-                self._send({"name": "супервизор 31_Dsh_ili9341_stm32f411",
+                self._send({"name": "супервизор es3c28p-voice-assistant",
                             "project": str(PROJ), "pid": os.getpid(),
                             "routes": [f"{m} {p} — {d}" for m, p, d in ROUTES]})
             elif method == "GET" and path == "/api/ping":
@@ -1356,6 +1422,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(build(self._body()))
             elif method == "POST" and path == "/api/flash":
                 self._send(flash(self._body()))
+            elif method == "POST" and path == "/api/restart":
+                self._send(restart_supervisor())
+            elif method == "POST" and path == "/api/webui/start":
+                self._send(webui_control("start", self._body()))
+            elif method == "POST" and path == "/api/webui/stop":
+                self._send(webui_control("stop", self._body()))
+            elif method == "POST" and path == "/api/webui/restart":
+                self._send(webui_control("restart", self._body()))
             elif method == "POST" and path == "/api/shutdown":
                 log_event("shutdown", True, "по HTTP")
                 self._send({"ok": True, "detail": "остановлен"})

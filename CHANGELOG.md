@@ -125,3 +125,11 @@
 - Сборка: `es3c28p_voice_assistant.bin` — 0xa6590 (681 КБ), свободно 84 %.
 - GUI-эндпоинт `/api/mic/record` проверен: запись 3 с даёт WAV 16 740 Гц,
   файл появляется в `/api/mic/files`.
+
+### 2026-12-19 — HTTP-управление GUI и супервизором
+- Добавлены маршруты супервизора:
+  `POST /api/webui/start`, `/api/webui/stop`, `/api/webui/restart`, `/api/restart`.
+- `3_webui_stop.sh` теперь находит GUI и по pidfile, и по слушающему порту
+  (`lsof`/`fuser`), если pidfile потерян; `2_webui_start.sh` проверяет
+  уже запущенный HTTP-интерфейс.
+- Исправлены имя сервиса и version в ответе `/`.

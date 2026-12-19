@@ -11,7 +11,7 @@ FT6336G, ES8311, MEMS-микрофон, динамик)**.
 
 ```
 webui/                  веб-интерфейс, перенесённый из STM32-проекта (пока без изменений)
-tools/                  голосовые утилиты (mic_stream, voice_bridge, tts, asr_test, count_test)
+tools/                  голосовые утилиты (mic_stream, voice_bridge, tts, asr_test, count_test, check_esp32)
 data/models/            локальная small-модель Vosk (в git не входит)
 02_firmware/            прошивка ESP32-S3 (ESP-IDF): display/audio/ui/proto/cobs
    scripts/             0_install_idf_tools.sh, 1_build.sh, 2_flash.sh
@@ -32,7 +32,8 @@ requirements.txt        Python-зависимости проекта
 cd es3c28p-voice-assistant
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python webui/app.py --port 8077
+./2_webui_start.sh                 # http://127.0.0.1:8078
+# или вручную: .venv/bin/python webui/app.py --port 8078
 ```
 
 GUI пока оставлен как в STM32-проекте: он настроен на супервизор
@@ -55,9 +56,22 @@ cd 02_firmware
 ./scripts/2_flash.sh
 ```
 
-Сборка текущей версии: `es3c28p_voice_assistant.bin`, ~667 КБ, свободно 84 %
+Сборка текущей версии: `es3c28p_voice_assistant.bin`, ~681 КБ, свободно 84 %
 раздела приложения. Подробности, пины и состояние переноса — в
 [02_firmware/README.md](02_firmware/README.md).
+
+## Проверка после прошивки
+
+```bash
+.venv/bin/python tools/check_esp32.py
+# или только звук:
+.venv/bin/python tools/mic_stream.py --sec 5 --gain 5 --out data/mic/esp32.wav
+.venv/bin/python tools/voice_bridge.py --file data/mic/esp32.wav
+```
+
+`check_esp32.py` сам находит ESP32 по `by-id`, проверяет `CMD:micseq` и
+`CMD:mic`, снимает поток 16 740 Гц, сохраняет WAV и распознаёт его
+small-моделью Vosk. Нужен запущенный супервизор на `:8095`.
 
 ## Протокол
 

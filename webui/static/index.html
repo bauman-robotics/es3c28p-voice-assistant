@@ -353,6 +353,10 @@
         <table class="kv" id="mic-stats"></table>
         <div class="row" style="margin-top:10px">
           <button onclick="micRefresh()">Обновить список</button>
+          <button class="ghost" onclick="micCopyDir()">Скопировать путь к записям</button>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <span class="muted" id="mic-dir-state"></span>
         </div>
         <div id="mic-files" style="margin-top:10px"></div>
         <p class="muted">Частота дискретизации записей — 16 740 Гц (измеренная,
@@ -540,6 +544,7 @@ async function loadState() {
   $('i-iface').textContent = iface;
   $('i-img').textContent = (s.config.ENABLE_IMAGE_MODE === '1') ? 'включён' : 'выключен';
   $('i-comb').textContent = (s.config.HOST_SCREEN_COMBINED === '1') ? 'да' : 'нет';
+  micDir = s.mic_dir || micDir;
   renderStats(s);
   renderCfg(s);
   return s;
@@ -1099,6 +1104,38 @@ async function asrClear() {
 }
 
 let micRecording = false;
+let micDir = '';
+
+async function micCopyDir() {
+  const st = document.getElementById('mic-dir-state');
+  if (!micDir) {
+    try {
+      const r = await api('/api/mic/files', null, 'GET');
+      micDir = r.dir || '';
+    } catch (e) {}
+  }
+  if (!micDir) { st.textContent = 'путь к записям не получен'; return; }
+  let copied = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(micDir);
+      copied = true;
+    }
+  } catch (e) {}
+  if (!copied) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = micDir;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch (e) {}
+  }
+  st.textContent = copied ? ('путь скопирован: ' + micDir) : ('не удалось скопировать; путь: ' + micDir);
+}
 
 function micSetFill(dbfs) {
   const f = document.getElementById('mic-fill');
@@ -1185,6 +1222,7 @@ async function micRefresh() {
   const box = document.getElementById('mic-files');
   try {
     const r = await api('/api/mic/files', null, 'GET');
+    micDir = r.dir || micDir;
     if (!r.files || !r.files.length) { box.innerHTML = '<span class="muted">записей пока нет</span>'; return; }
     box.innerHTML = r.files.map(f =>
       '<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:4px 0">' +

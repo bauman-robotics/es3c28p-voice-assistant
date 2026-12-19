@@ -265,6 +265,7 @@ async def api_state() -> dict:
         "editable": {k: {"label": v[0], "kind": v[1], "options": v[2]}
                      for k, v in CFG_EDITABLE.items()},
         "images": len(list(PHOTOS.glob("*.jpg")) + list(PHOTOS.glob("*.png"))),
+        "mic_dir": str(MIC_DIR.resolve()),
     }
 
 
@@ -937,7 +938,7 @@ async def api_mic_files() -> dict:
         for p in sorted(MIC_DIR.glob("*.wav"), reverse=True)[:50]:
             out.append({"name": p.name, "size": p.stat().st_size,
                         "mtime": int(p.stat().st_mtime)})
-    return {"ok": True, "files": out}
+    return {"ok": True, "dir": str(MIC_DIR.resolve()), "files": out}
 
 
 @app.get("/api/mic/file/{name}")

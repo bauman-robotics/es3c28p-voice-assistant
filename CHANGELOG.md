@@ -96,3 +96,11 @@
   `:8078` (он выбрал ACM0). После остановки GUI, перезапуска супервизора и
   перевода платы в BOOT-режим прошивка прошла полностью: bootloader, app и
   partition table записаны, SHA проверены.
+
+### 2026-12-19 — исправлен boot-loop на audio_init
+- По USB-логу платы после первой прошивки найдено:
+  `ESP_ERROR_CHECK failed: 0x103 (ESP_ERR_INVALID_STATE)`, `audio.c:275`,
+  `i2s_channel_enable(s_tx)`. `esp_codec_dev_open()` уже включает оба
+  I2S-канала, повторный `i2s_channel_enable()` не нужен.
+- Убраны оба явных `i2s_channel_enable()` из `audio.c`.
+- Сборка: `es3c28p_voice_assistant.bin` — 0xa6560 (681 КБ), свободно 84 %.

@@ -272,8 +272,8 @@ void audio_init(void)
     esp_codec_dev_set_in_gain(s_codec, 0.0f);
     esp_codec_dev_set_out_vol(s_codec, 70);
 
-    ESP_ERROR_CHECK(i2s_channel_enable(s_tx));
-    ESP_ERROR_CHECK(i2s_channel_enable(s_rx));
+    /* esp_codec_dev_open() уже включает оба I2S-канала (TX и RX),
+     * повторный i2s_channel_enable() возвращает ESP_ERR_INVALID_STATE. */
 
     xTaskCreate(mic_task, "mic", 8192, NULL, 5, NULL);
     ESP_LOGI(TAG, "ES8311/I2S init ok (%d Hz, stream %.0f Hz)", AUDIO_IN_RATE, STREAM_RATE);

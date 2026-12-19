@@ -4,3 +4,5 @@
 
 1. [01_asr_models_benchmark.md](01_asr_models_benchmark.md) — сравнение Vosk и
    Whisper (small/large) на локальной машине и на ops.
+
+2. [02_tts_benchmark.md](02_tts_benchmark.md) — скорость синтеза Piper и Silero на локальной машине и на ops.

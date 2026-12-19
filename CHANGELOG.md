@@ -352,3 +352,11 @@
   `data/tts/silero/xenia/`; все 6 фраз добавлены.
 - Проверено: Silero-фраза «Хорошо, спасибо, пожалуйста» — 2,09 с, 48 кГц;
   воспроизведение на спикере работает, плата отвечает.
+
+### 2026-12-19 — Piper и Silero на ops, замер скорости TTS
+- На ops установлены Piper (в `.venv`) и Silero (в `.venv-silero`, torch CPU),
+  скопированы голоса/модели, `tools/silero_say.py`, `tools/bench_tts.py`.
+- Добавлен отчёт №2: `docs/02_tts_benchmark.md`.
+- Замер на 6 фразах: Piper local 6,10 с / ops 6,03 с; Silero local 34,51 с /
+  ops 31,56 с. Piper ~1 с/фразу; Silero ~5–6 с из-за загрузки модели в
+  каждом процессе. ops-выигрыша для TTS нет.

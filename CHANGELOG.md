@@ -360,3 +360,13 @@
 - Замер на 6 фразах: Piper local 6,10 с / ops 6,03 с; Silero local 34,51 с /
   ops 31,56 с. Piper ~1 с/фразу; Silero ~5–6 с из-за загрузки модели в
   каждом процессе. ops-выигрыша для TTS нет.
+
+### 2026-12-19 — чекбокс готовых фраз и дефолты в конфиге
+- Вкладка «Спикер»: чекбокс «брать готовые фразы из data/tts».
+  Включён — звук из `data/tts/<engine>/<voice>/`, выключен — синтез на лету.
+- `/api/speaker/play` принимает `use_prebuilt`; `/api/speaker/settings`
+  хранит `engine` и `use_prebuilt`.
+- Дефолтное состояние вынесено в `data/speaker_settings.default.json`
+  (`piper`, `use_prebuilt: true`); текущее — в `data/speaker_settings.json`.
+- Проверено: Piper prebuilt → source=prebuilt, Piper generate → source=tts,
+  Silero prebuilt → source=prebuilt; плата отвечает.

@@ -419,6 +419,10 @@
           </label>
           <span class="muted" id="spk-engine-state"></span>
         </div>
+        <div class="row" style="margin-top:6px">
+          <label class="muted"><input type="checkbox" id="spk-prebuilt"
+            onchange="spkSetPrebuilt(this.checked)"> брать готовые фразы из data/tts</label>
+        </div>
         <p class="muted">Piper работает локально без сети; Yandex — облачный.
           Если выбранный синтез недоступен, играет готовый WAV-фолбэк.</p>
 
@@ -1337,6 +1341,11 @@ function spkSyncEngine(v) {
   if (st) st.textContent = v === 'yandex' ? 'облако' : 'локально';
 }
 
+function spkSyncPrebuilt(v) {
+  const cb = document.getElementById('spk-prebuilt');
+  if (cb) cb.checked = !!v;
+}
+
 async function spkLoadSettings() {
   try {
     const r = await api('/api/audio/settings', null, 'GET');
@@ -1344,14 +1353,27 @@ async function spkLoadSettings() {
   } catch (e) {}
   try {
     const e = await api('/api/speaker/settings', null, 'GET');
-    if (e.ok) spkSyncEngine(e.engine);
+    if (e.ok) { spkSyncEngine(e.engine); spkSyncPrebuilt(e.use_prebuilt); }
   } catch (e) {}
 }
 
 async function spkSetEngine(v) {
   try {
     const r = await api('/api/speaker/settings', {engine: v});
-    if (r.ok) spkSyncEngine(r.engine);
+    if (r.ok) {
+      spkSyncEngine(r.engine);
+      spkSyncPrebuilt(r.use_prebuilt);
+    }
+  } catch (e) {}
+}
+
+async function spkSetPrebuilt(v) {
+  try {
+    const r = await api('/api/speaker/settings', {use_prebuilt: !!v});
+    if (r.ok) {
+      spkSyncEngine(r.engine);
+      spkSyncPrebuilt(r.use_prebuilt);
+    }
   } catch (e) {}
 }
 
@@ -1383,14 +1405,16 @@ async function spkLoadPhrases() {
 async function spkPlay(id) {
   const st = document.getElementById('spk-status');
   const engine = document.getElementById('spk-engine')?.value || 'piper';
-  if (st) st.textContent = 'синтез: ' + engine + '…';
+  const usePrebuilt = document.getElementById('spk-prebuilt')?.checked ?? true;
+  if (st) st.textContent = (usePrebuilt ? 'готовая фраза: ' : 'синтез: ') + engine + '…';
   try {
-    const r = await api('/api/speaker/play', {id, engine});
+    const r = await api('/api/speaker/play', {id, engine, use_prebuilt: usePrebuilt});
     if (st) {
       if (!r.ok) st.textContent = 'ошибка: ' + (r.detail || '?');
       else {
         let msg = 'играет: ' + id + ' (' + r.sec + ' с, ' + (r.engine || engine) + ')';
-        if (r.source && r.source.startsWith('fallback')) msg += ' — фолбэк';
+        if (r.source === 'prebuilt') msg += ' — готовый файл';
+        else if (r.source && r.source.startsWith('fallback')) msg += ' — фолбэк';
         st.textContent = msg;
       }
     }

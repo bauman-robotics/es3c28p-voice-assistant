@@ -63,7 +63,10 @@ ASSISTANT_MODEL = PROJ / "data" / "models" / "vosk-model-small-ru-0.22"
 PHRASES_DIR = PROJ / "data" / "phrases"
 PHRASES_JSON = PHRASES_DIR / "phrases.json"
 SPEAKER_CFG = PROJ / "data" / "speaker_settings.json"
+SPEAKER_DEFAULTS = PROJ / "data" / "speaker_settings.default.json"
 SPEAKER_ENGINES = ("piper", "yandex", "silero")
+TTS_DIR = PROJ / "data" / "tts"
+TTS_VOICES = {"piper": "irina", "yandex": "alena", "silero": "xenia"}
 SPEAKER_LOCK = asyncio.Lock()
 _board_rate: int | None = None
 _MIC_LINE = re.compile(r"^M((?:[0-9A-Fa-f]{4})+)$")
@@ -256,10 +259,12 @@ class AudioBody(BaseModel):
 class SpeakerPlayBody(BaseModel):
     id: str
     engine: str | None = None
+    use_prebuilt: bool | None = None
 
 
 class SpeakerEngineBody(BaseModel):
-    engine: str = "piper"
+    engine: str | None = None
+    use_prebuilt: bool | None = None
 
 
 class SpeakerToneBody(BaseModel):
@@ -610,20 +615,34 @@ def _read_phrases() -> list[dict]:
         return []
 
 
-def _speaker_engine() -> str:
-    try:
-        e = str(json.loads(SPEAKER_CFG.read_text(encoding="utf-8")).get("engine", "piper"))
+def _speaker_settings() -> dict:
+    # Дефолты лежат в отслеживаемом конфиге, текущий выбор — в игнорируемом.
+    base = {"engine": "piper", "use_prebuilt": True}
+    for path in (SPEAKER_DEFAULTS, SPEAKER_CFG):
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:                            # noqa: BLE001
+            continue
+        e = str(d.get("engine", base["engine"]))
         if e in SPEAKER_ENGINES:
-            return e
-    except Exception:                                # noqa: BLE001
-        pass
-    return "piper"
+            base["engine"] = e
+        if "use_prebuilt" in d:
+            base["use_prebuilt"] = bool(d.get("use_prebuilt"))
+    return base
 
 
-def _save_speaker_engine(engine: str) -> None:
+def _save_speaker_settings(engine: str, use_prebuilt: bool) -> None:
     SPEAKER_CFG.parent.mkdir(parents=True, exist_ok=True)
-    SPEAKER_CFG.write_text(json.dumps({"engine": engine}, ensure_ascii=False, indent=1),
-                           encoding="utf-8")
+    SPEAKER_CFG.write_text(json.dumps(
+        {"engine": engine, "use_prebuilt": bool(use_prebuilt)},
+        ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _prebuilt_path(engine: str, filename: str) -> Path:
+    voice = TTS_VOICES.get(engine)
+    if not voice:
+        return Path("/nonexistent")
+    return TTS_DIR / engine / voice / Path(filename).name
 
 
 def _load_wav(path: Path) -> tuple["np.ndarray", int]:
@@ -714,17 +733,22 @@ async def _play_samples(port: str, x, src_rate: int, phrase_id: str,
 
 @app.get("/api/speaker/settings")
 async def api_speaker_settings() -> dict:
-    return {"ok": True, "engine": _speaker_engine(),
-            "engines": list(SPEAKER_ENGINES)}
+    st = _speaker_settings()
+    return {"ok": True, **st, "engines": list(SPEAKER_ENGINES)}
 
 
 @app.post("/api/speaker/settings")
 async def api_speaker_settings_set(body: SpeakerEngineBody) -> dict:
-    engine = (body.engine or "").strip().lower()
-    if engine not in SPEAKER_ENGINES:
-        raise HTTPException(400, "engine: piper или yandex")
-    _save_speaker_engine(engine)
-    return {"ok": True, "engine": engine}
+    st = _speaker_settings()
+    if body.engine is not None:
+        engine = body.engine.strip().lower()
+        if engine not in SPEAKER_ENGINES:
+            raise HTTPException(400, "engine: piper, yandex или silero")
+        st["engine"] = engine
+    if body.use_prebuilt is not None:
+        st["use_prebuilt"] = bool(body.use_prebuilt)
+    _save_speaker_settings(st["engine"], st["use_prebuilt"])
+    return {"ok": True, **st}
 
 
 @app.post("/api/speaker/play")
@@ -733,19 +757,29 @@ async def api_speaker_play(body: SpeakerPlayBody) -> dict:
     if not port:
         raise HTTPException(409, "нет порта")
     async with SPEAKER_LOCK:
-        return await _speaker_play_locked(port, body.id, body.engine)
+        return await _speaker_play_locked(port, body.id, body.engine,
+                                          body.use_prebuilt)
 
 
 async def _speaker_play_locked(port: str, phrase_id: str,
-                               req_engine: str | None = None) -> dict:
+                               req_engine: str | None = None,
+                               req_prebuilt: bool | None = None) -> dict:
     item = next((x for x in _read_phrases() if str(x.get("id")) == phrase_id), None)
     if not item:
         raise HTTPException(404, "фраза не найдена")
-    engine = (req_engine or _speaker_engine()).strip().lower()
+    st = _speaker_settings()
+    engine = (req_engine or st["engine"]).strip().lower()
     if engine not in SPEAKER_ENGINES:
-        raise HTTPException(400, "engine: piper или yandex")
+        raise HTTPException(400, "engine: piper, yandex или silero")
+    use_prebuilt = st["use_prebuilt"] if req_prebuilt is None else bool(req_prebuilt)
     text = str(item.get("text") or "").strip()
     p = PHRASES_DIR / Path(str(item["file"])).name
+    if use_prebuilt:
+        pre = _prebuilt_path(engine, str(item["file"]))
+        if pre.is_file():
+            x, src_rate = _load_wav(pre)
+            return await _play_samples(port, x, src_rate, phrase_id, engine,
+                                       "prebuilt")
     if text:
         try:
             x, src_rate = await asyncio.to_thread(synthesize, engine, text)

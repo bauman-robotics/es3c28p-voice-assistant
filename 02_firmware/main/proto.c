@@ -164,7 +164,7 @@ static void bin_dispatch(const uint8_t *p, int n)
                 uint16_t u = (uint16_t)p[1 + 2 * i] | ((uint16_t)p[2 + 2 * i] << 8);
                 pcm[i] = (int16_t)u;
             }
-            audio_write(pcm, (size_t)count);
+            audio_play_queue(pcm, (size_t)count);
         }
         break;
     }
@@ -383,6 +383,26 @@ static void handle_cmd(const char *cmd)
         }
         audio_set_volume(volume);
         audio_report_params();
+        return;
+    }
+    if (strncmp(cmd, "sine", 4) == 0) {
+        const char *arg = cmd + 4;
+        while (*arg == ' ') arg++;
+        int freq = 1000;
+        int ms = 2000;
+        if (*arg) {
+            freq = atoi(arg);
+            const char *p = strchr(arg, ' ');
+            if (p) ms = atoi(p + 1);
+        }
+        if (freq < 20 || freq > 12000 || ms < 50 || ms > 10000) {
+            proto_send_line("[AUDIO] sine: freq 20..12000, ms 50..10000");
+            return;
+        }
+        audio_tone_start(freq, ms);
+        char b[96];
+        snprintf(b, sizeof(b), "[AUDIO] синус %d Гц, %d мс (генерация на плате)", freq, ms);
+        proto_send_line(b);
         return;
     }
     if (strncmp(cmd, "audioviz", 8) == 0) {

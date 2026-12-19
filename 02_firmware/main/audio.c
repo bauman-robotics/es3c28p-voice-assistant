@@ -23,6 +23,7 @@ static const char *TAG = "audio";
 #define MIC_BLOCK           512
 #define MIC_LINE_SAMPLES    64
 #define LEVEL_BUF_SIZE      4096
+#define PLAY_BUF_SAMPLES    16384
 
 static i2s_chan_handle_t s_tx;
 static i2s_chan_handle_t s_rx;
@@ -39,6 +40,13 @@ static volatile bool s_notch_enable = (MIC_NOTCH_8K != 0);
 static int s_volume = 70;
 static esp_timer_handle_t s_pa_timer;
 static volatile bool s_play_active;
+static volatile uint32_t s_tone_seq;
+static volatile int s_tone_freq;
+static volatile int s_tone_ms;
+static int16_t s_play_buf[PLAY_BUF_SAMPLES];
+static int s_play_head, s_play_tail, s_play_count;
+static SemaphoreHandle_t s_play_lock;
+static volatile bool s_play_eof;
 
 static volatile uint32_t s_ht;
 static volatile uint32_t s_tc;
@@ -54,6 +62,8 @@ static int16_t s_prev;
 static bool s_have_prev;
 static int16_t s_out[MIC_LINE_SAMPLES];
 static int s_out_n;
+
+static void stream_task(void *arg);
 
 static void send_mic_line(void)
 {
@@ -250,6 +260,11 @@ void audio_init(void)
         ESP_LOGE(TAG, "нет мьютекса кодека");
         return;
     }
+    s_play_lock = xSemaphoreCreateMutex();
+    if (!s_play_lock) {
+        ESP_LOGE(TAG, "нет мьютекса очереди звука");
+        return;
+    }
     const esp_timer_create_args_t pa_args = {
         .callback = pa_off_cb,
         .arg = NULL,
@@ -371,6 +386,7 @@ void audio_init(void)
     notch_init();
 
     xTaskCreate(mic_task, "mic", 8192, NULL, 5, NULL);
+    xTaskCreate(stream_task, "stream", 4096, NULL, 6, NULL);
     ESP_LOGI(TAG, "ES8311/I2S init ok (%d Hz, stream %.0f Hz)", s_in_rate, STREAM_RATE);
 }
 
@@ -612,22 +628,110 @@ bool audio_play_begin(int rate)
         return false;
     }
     audio_play_stop();
+    if (!s_play_lock) {
+        return false;
+    }
+    xSemaphoreTake(s_play_lock, portMAX_DELAY);
+    s_play_head = 0;
+    s_play_tail = 0;
+    s_play_count = 0;
+    s_play_eof = false;
     s_play_active = true;
+    xSemaphoreGive(s_play_lock);
     return true;
+}
+
+int audio_play_queue(const int16_t *samples, size_t count)
+{
+    if (!samples || count == 0 || !s_play_lock) {
+        return 0;
+    }
+    int done = 0;
+    while ((size_t)done < count) {
+        xSemaphoreTake(s_play_lock, portMAX_DELAY);
+        if (!s_play_active) {
+            xSemaphoreGive(s_play_lock);
+            break;
+        }
+        int space = PLAY_BUF_SAMPLES - s_play_count;
+        int n = (int)count - done;
+        if (n > space) n = space;
+        for (int i = 0; i < n; i++) {
+            s_play_buf[(s_play_head + i) % PLAY_BUF_SAMPLES] = samples[done + i];
+        }
+        s_play_head = (s_play_head + n) % PLAY_BUF_SAMPLES;
+        s_play_count += n;
+        done += n;
+        xSemaphoreGive(s_play_lock);
+        if (n == 0) {
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+    }
+    return done;
 }
 
 void audio_play_end(void)
 {
-    s_play_active = false;
+    if (!s_play_lock) return;
+    xSemaphoreTake(s_play_lock, portMAX_DELAY);
+    s_play_eof = true;
+    xSemaphoreGive(s_play_lock);
 }
 
 void audio_play_stop(void)
 {
     s_play_active = false;
+    s_play_eof = false;
+    s_tone_seq++;
+    if (s_play_lock) {
+        xSemaphoreTake(s_play_lock, portMAX_DELAY);
+        s_play_head = 0;
+        s_play_tail = 0;
+        s_play_count = 0;
+        xSemaphoreGive(s_play_lock);
+    }
     if (s_pa_timer) {
         esp_timer_stop(s_pa_timer);
     }
     board_pa_set(false);
+}
+
+static void stream_task(void *arg)
+{
+    (void)arg;
+    int16_t block[256];
+    while (1) {
+        int n = 0;
+        bool finished = false;
+        xSemaphoreTake(s_play_lock, portMAX_DELAY);
+        if (s_play_active) {
+            n = s_play_count > 256 ? 256 : s_play_count;
+            for (int i = 0; i < n; i++) {
+                block[i] = s_play_buf[(s_play_tail + i) % PLAY_BUF_SAMPLES];
+            }
+            s_play_tail = (s_play_tail + n) % PLAY_BUF_SAMPLES;
+            s_play_count -= n;
+            if (n == 0 && s_play_eof) {
+                s_play_active = false;
+                s_play_eof = false;
+                finished = true;
+            }
+        }
+        xSemaphoreGive(s_play_lock);
+        if (finished) {
+            if (s_pa_timer) {
+                esp_timer_stop(s_pa_timer);
+            }
+            board_pa_set(false);
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+        if (n > 0) {
+            audio_write(block, (size_t)n);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+    }
 }
 
 int audio_write(const int16_t *samples, size_t count)
@@ -647,4 +751,56 @@ int audio_write(const int16_t *samples, size_t count)
     }
     xSemaphoreGive(s_codec_lock);
     return ret == ESP_CODEC_DEV_OK ? (int)count : -1;
+}
+
+
+static void tone_task(void *arg)
+{
+    uint32_t seq = (uint32_t)(uintptr_t)arg;
+    int rate = s_in_rate;
+    int freq = s_tone_freq;
+    int ms = s_tone_ms;
+    long total = (long)rate * ms / 1000;
+    int16_t block[256];
+    double phase = 0.0;
+    const double inc = 2.0 * M_PI * (double)freq / (double)rate;
+    while (seq == s_tone_seq && total > 0) {
+        int n = total > 256 ? 256 : (int)total;
+        for (int i = 0; i < n; i++) {
+            phase += inc;
+            if (phase > 2.0 * M_PI) phase -= 2.0 * M_PI;
+            block[i] = (int16_t)(sin(phase) * 0.28 * 32767.0);
+        }
+        if (audio_write(block, (size_t)n) < 0) {
+            break;
+        }
+        total -= n;
+    }
+    vTaskDelete(NULL);
+}
+
+void audio_tone_stop(void)
+{
+    s_tone_seq++;
+    if (s_pa_timer) {
+        esp_timer_stop(s_pa_timer);
+    }
+    board_pa_set(false);
+}
+
+void audio_tone_start(int freq, int ms)
+{
+    if (!s_codec || !s_codec_lock) {
+        return;
+    }
+    if (freq < 20) freq = 20;
+    if (freq > s_in_rate / 2 - 1) freq = s_in_rate / 2 - 1;
+    if (ms < 50) ms = 50;
+    if (ms > 10000) ms = 10000;
+    audio_play_stop();
+    s_tone_seq++;
+    s_tone_freq = freq;
+    s_tone_ms = ms;
+    uint32_t seq = s_tone_seq;
+    xTaskCreate(tone_task, "tone", 4096, (void *)(uintptr_t)seq, 5, NULL);
 }

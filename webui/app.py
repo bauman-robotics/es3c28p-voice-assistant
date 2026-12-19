@@ -252,6 +252,12 @@ class SpeakerPlayBody(BaseModel):
     id: str
 
 
+class SpeakerToneBody(BaseModel):
+    freq: float = 1000.0
+    sec: float = 2.0
+    amp: float = 0.35
+
+
 class CfgBody(BaseModel):
     name: str
     value: str
@@ -598,24 +604,31 @@ async def _send_audio(port: str, pcm: bytes, rate: int) -> None:
     Формат: 0x07 AUDIO_BEGIN (u32 rate, u16 ch, u16 bits),
     0x08 AUDIO_DATA (s16le), 0x09 AUDIO_END.
     """
-    # USB Serial/JTAG имеет небольшой RX-буфер. Если залить весь файл
-    # сразу, прошивка не успевает его разбирать, нули-разделители теряются
-    # и PCM воспринимается как текст. Поэтому отправляем по кадру и
-    # выдерживаем реальное время звучания (как I2S DMA).
+    # Прошивка принимает PCM в кольцевой буфер и отдельная задача пишет
+    # его в I2S. Отправляем пачками по 4 кадра (4 КБ), чтобы не делать
+    # HTTP-вызов на каждый 1 КБ, но и не переполнять USB RX-буфер.
+    # Первые 4 пачки отправляем без паузы (prebuffer), затем выдерживаем
+    # реальное время звучания с учётом времени самого HTTP-вызова.
     begin = _audio_frame(bytes([0x07]) + struct.pack("<IHH", int(rate), 1, 16))
     r = await sup("POST", "/api/uart/write",
                   {"port": port, "baud": BAUD, "hex": begin.hex()}, timeout=30)
     if not r.get("ok", False):
         raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
-    for i in range(0, len(pcm), 1024):
-        chunk = pcm[i:i + 1024]
-        frame = _audio_frame(bytes([0x08]) + chunk)
+    chunks = [pcm[i:i + 4096] for i in range(0, len(pcm), 4096)]
+    prebuffer = 4
+    for idx, chunk in enumerate(chunks):
+        frames = []
+        for j in range(0, len(chunk), 1024):
+            frames.append(_audio_frame(bytes([0x08]) + chunk[j:j + 1024]))
+        t0 = time.monotonic()
         r = await sup("POST", "/api/uart/write",
-                      {"port": port, "baud": BAUD, "hex": frame.hex()}, timeout=30)
+                      {"port": port, "baud": BAUD,
+                       "hex": b"".join(frames).hex()}, timeout=30)
         if not r.get("ok", False):
             raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
-        # 1024 байта = 512 отсчётов; ждём их реального проигрывания.
-        await asyncio.sleep((len(chunk) / 2.0) / rate)
+        elapsed = time.monotonic() - t0
+        if idx >= prebuffer:
+            await asyncio.sleep(max(0.0, (len(chunk) / 2.0) / rate - elapsed))
     end = _audio_frame(bytes([0x09]))
     r = await sup("POST", "/api/uart/write",
                   {"port": port, "baud": BAUD, "hex": end.hex()}, timeout=30)
@@ -671,6 +684,29 @@ async def _speaker_play_locked(port: str, phrase_id: str) -> dict:
     await _send_audio(port, pcm, board_rate)
     return {"ok": True, "id": phrase_id, "rate": board_rate,
             "samples": len(x), "sec": round(len(x) / board_rate, 2)}
+
+
+@app.post("/api/speaker/tone")
+async def api_speaker_tone(body: SpeakerToneBody) -> dict:
+    """Сгенерировать синус и проиграть его спикером платы."""
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта")
+    params = await _audio_params(port)
+    if not params.get("ok"):
+        return params
+    rate = int(params["rate"])
+    sec = max(0.1, min(float(body.sec), 10.0))
+    freq = max(20.0, min(float(body.freq), rate / 2.0 - 1.0))
+    amp = max(0.0, min(float(body.amp), 1.0))
+    import numpy as np
+    n = int(rate * sec)
+    t = np.arange(n, dtype=np.float64) / rate
+    x = (amp * 32767.0 * np.sin(2.0 * np.pi * freq * t)).astype("<i2")
+    async with SPEAKER_LOCK:
+        await _send_audio(port, x.tobytes(), rate)
+    return {"ok": True, "rate": rate, "freq": freq, "sec": sec,
+            "samples": n}
 
 
 @app.post("/api/speaker/stop")
@@ -1183,6 +1219,7 @@ COMMANDS: list[tuple[str, str]] = [
     ("audioperiod N", "период кадров визуализации, мс"),
     ("audiotime", "статистика кадров визуализации"),
     ("audiovol 0..100", "громкость спикера"),
+    ("sine 1000 2000", "синус 1 кГц 2 с, генерация на плате"),
     ("asr", "экран ассистента"),
     ("micrun", "включить приём с микрофона"),
     ("micstop", "выключить приём"),

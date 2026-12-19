@@ -36,7 +36,10 @@ void audio_set_volume(int volume);
 int audio_get_volume(void);
 int audio_write(const int16_t *samples, size_t count);
 bool audio_play_begin(int rate);
+int audio_play_queue(const int16_t *samples, size_t count);
 void audio_play_end(void);
 void audio_play_stop(void);
+void audio_tone_start(int freq, int ms);
+void audio_tone_stop(void);
 
 #endif

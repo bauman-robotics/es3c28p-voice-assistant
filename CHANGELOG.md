@@ -340,3 +340,15 @@
   выбранные движки, сохраняет WAV в нативных частотах и пишет
   `data/tts/manifest.json`.
 - Собраны все 6 фраз для Piper и Yandex; добавлен `data/tts/README.md`.
+
+### 2026-12-19 — Silero TTS локально
+- Создано отдельное окружение `.venv-silero` (Python 3.12, torch CPU,
+  torchaudio, omegaconf, scipy); зависимости — `requirements-silero.txt`.
+- Silero v5_ru, голос `xenia`, 48 кГц; модель и репозиторий кешируются в
+  `data/models/tts/silero/`.
+- `webui/tts.py` получил третий движок `silero`; вкладка «Спикер» —
+  селектор Piper / Yandex / Silero.
+- `tools/silero_say.py` — CLI-обёртка для Silero; `collect_tts.py` собирает
+  `data/tts/silero/xenia/`; все 6 фраз добавлены.
+- Проверено: Silero-фраза «Хорошо, спасибо, пожалуйста» — 2,09 с, 48 кГц;
+  воспроизведение на спикере работает, плата отвечает.

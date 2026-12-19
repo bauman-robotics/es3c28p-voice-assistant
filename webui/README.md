@@ -102,7 +102,9 @@ python3 -m venv .venv
 На вкладке **«Спикер»** есть выбор движка TTS:
 
 - **Piper (локально)** — ONNX Runtime, голос `ru_RU-irina-medium`, без сети;
-- **Yandex SpeechKit (облако)** — синтез по API.
+- **Yandex SpeechKit (облако)** — синтез по API;
+- **Silero (локально)** — v5_ru, голос `xenia`, 48 кГц; запускается через
+  отдельное окружение `.venv-silero`.
 
 Фразы и кнопка «Хорошо, спасибо, пожалуйста» синтезируются выбранным
 движком на лету и отправляются в спикер. Если синтез не сработал, играет
@@ -124,6 +126,18 @@ PY
 Голос должен лежать в `data/models/tts/piper/ru_RU-irina-medium.onnx`
 (рядом `.onnx.json`). Сам голос в git не входит — каталог `data/models/`
 игнорируется.
+
+Silero (отдельное окружение, Python 3.12):
+
+```bash
+/usr/bin/python3.12 -m venv .venv-silero
+.venv-silero/bin/pip install -r requirements-silero.txt
+TORCH_HOME="$PWD/data/models/tts/silero" .venv-silero/bin/python tools/silero_say.py \
+  --text "Привет" --out data/tmp/silero.wav
+```
+
+Модель `v5_ru` и репозиторий Silero кешируются в `data/models/tts/silero/`
+(в git не входят).
 
 ## Ограничения
 

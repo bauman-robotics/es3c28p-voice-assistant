@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-19 18:01:56",
+  "generated": "2026-12-19 18:08:35",
   "engines": {
     "piper": {
       "voice": "irina",
@@ -116,6 +116,65 @@
           "rate": 16000,
           "samples": 38938,
           "sec": 2.43
+        }
+      ]
+    },
+    "silero": {
+      "voice": "xenia",
+      "files": [
+        {
+          "id": "hello",
+          "label": "Приветствие",
+          "text": "Привет! Я голосовой терминал на ESP32-S3.",
+          "file": "silero/xenia/01_hello.wav",
+          "rate": 48000,
+          "samples": 120000,
+          "sec": 2.5
+        },
+        {
+          "id": "ready",
+          "label": "Готово",
+          "text": "Система готова к работе.",
+          "file": "silero/xenia/02_ready.wav",
+          "rate": 48000,
+          "samples": 84600,
+          "sec": 1.76
+        },
+        {
+          "id": "listening",
+          "label": "Слушаю",
+          "text": "Слушаю вас.",
+          "file": "silero/xenia/03_listening.wav",
+          "rate": 48000,
+          "samples": 52200,
+          "sec": 1.09
+        },
+        {
+          "id": "thanks",
+          "label": "Спасибо",
+          "text": "Спасибо! До встречи.",
+          "file": "silero/xenia/04_thanks.wav",
+          "rate": 48000,
+          "samples": 90600,
+          "sec": 1.89
+        },
+        {
+          "id": "error",
+          "label": "Ошибка",
+          "text": "Внимание! Обнаружена ошибка.",
+          "file": "silero/xenia/05_error.wav",
+          "rate": 48000,
+          "samples": 117000,
+          "sec": 2.44
+        },
+        {
+          "id": "ok_thanks_please",
+          "label": "Хорошо, спасибо, пожалуйста",
+          "text": "Хорошо, спасибо, пожалуйста.",
+          "file": "silero/xenia/06_ok_thanks_please.wav",
+          "rate": 48000,
+          "samples": 100200,
+          "sec": 2.09
         }
       ]
     }

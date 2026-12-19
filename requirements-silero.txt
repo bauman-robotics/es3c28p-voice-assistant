@@ -1,0 +1,7 @@
+# Silero TTS — отдельное окружение .venv-silero (Python 3.12)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.16.0+cpu
+torchaudio==2.11.1+cpu
+numpy
+omegaconf
+scipy

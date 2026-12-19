@@ -22,7 +22,10 @@ YANDEX_ENV = PROJ / "tts" / ".secrets" / "tts.env"
 YANDEX_URL = "https://tts.api.cloud.yandex.net/speech/v1/tts:synthesize"
 YANDEX_VOICE = "alena"
 YANDEX_RATE = 16000
-ENGINES = ("piper", "yandex")
+SILERO_PY = PROJ / ".venv-silero" / "bin" / "python"
+SILERO_SCRIPT = PROJ / "tools" / "silero_say.py"
+SILERO_VOICE = "xenia"
+ENGINES = ("piper", "yandex", "silero")
 
 
 def _piper_bin() -> str:
@@ -81,6 +84,34 @@ def synth_piper(text: str) -> tuple[np.ndarray, int]:
             pass
 
 
+def synth_silero(text: str) -> tuple[np.ndarray, int]:
+    text = text.strip()
+    if not text:
+        raise RuntimeError("пустой текст для Silero")
+    if not SILERO_PY.is_file() or not SILERO_SCRIPT.is_file():
+        raise RuntimeError("нет .venv-silero или tools/silero_say.py")
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+        out = Path(tf.name)
+    try:
+        p = subprocess.run(
+            [str(SILERO_PY), str(SILERO_SCRIPT), "--text", text,
+             "--out", str(out), "--voice", SILERO_VOICE],
+            capture_output=True, text=True, timeout=120)
+        if p.returncode != 0:
+            raise RuntimeError("silero: " + (p.stderr or p.stdout or "ошибка")[-300:])
+        with wave.open(str(out), "rb") as w:
+            rate = w.getframerate()
+            if w.getsampwidth() != 2:
+                raise RuntimeError("silero: не 16-битный WAV")
+            raw = w.readframes(w.getnframes())
+        return np.frombuffer(raw, dtype="<i2").astype(np.int16), int(rate)
+    finally:
+        try:
+            out.unlink()
+        except OSError:
+            pass
+
+
 def synth_yandex(text: str, voice: str = YANDEX_VOICE,
                  rate: int = YANDEX_RATE) -> tuple[np.ndarray, int]:
     text = text.strip()
@@ -109,4 +140,6 @@ def synthesize(engine: str, text: str) -> tuple[np.ndarray, int]:
         return synth_piper(text)
     if engine == "yandex":
         return synth_yandex(text)
+    if engine == "silero":
+        return synth_silero(text)
     raise RuntimeError(f"неизвестный TTS-движок: {engine}")

@@ -25,7 +25,7 @@ from tts import synthesize  # noqa: E402
 
 PHRASES = ROOT / "data" / "phrases" / "phrases.json"
 OUT = ROOT / "data" / "tts"
-VOICES = {"piper": "irina", "yandex": "alena"}
+VOICES = {"piper": "irina", "yandex": "alena", "silero": "xenia"}
 
 
 def write_wav(path: Path, x, rate: int) -> None:
@@ -39,12 +39,18 @@ def write_wav(path: Path, x, rate: int) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--engines", nargs="+", default=["piper", "yandex"],
+    ap.add_argument("--engines", nargs="+", default=["piper", "yandex", "silero"],
                     choices=list(VOICES))
     a = ap.parse_args()
     items = json.loads(PHRASES.read_text(encoding="utf-8"))
     manifest = {"generated": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "engines": {}}
+    if (OUT / "manifest.json").is_file():
+        try:
+            old = json.loads((OUT / "manifest.json").read_text(encoding="utf-8"))
+            manifest["engines"] = old.get("engines", {})
+        except Exception:                                # noqa: BLE001
+            pass
     for engine in a.engines:
         voice = VOICES[engine]
         outdir = OUT / engine / voice

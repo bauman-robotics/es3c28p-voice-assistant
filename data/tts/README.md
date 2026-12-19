@@ -6,6 +6,7 @@
 data/tts/
   piper/irina/          # Piper, голос irina, 22 050 Гц
   yandex/alena/         # Yandex SpeechKit, голос alena, 16 000 Гц
+  silero/xenia/         # Silero TTS, голос xenia, 48 000 Гц
   manifest.json         # тексты, длительности, частоты, файлы
 ```
 
@@ -17,5 +18,7 @@ data/tts/
 .venv/bin/python tools/collect_tts.py --engines piper
 ```
 
+Silero запускается из отдельного окружения `.venv-silero`
+(`requirements-silero.txt`), модель лежит в `data/models/tts/silero/`.
 Перед отправкой на спикер сервер сам ресемплит WAV под текущую частоту I2S.
 Голос Piper лежит в `data/models/tts/piper/` (в git не входит).

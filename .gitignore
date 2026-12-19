@@ -52,3 +52,5 @@ data/compare_variants/
 data/asr_settings.json
 
 data/speaker_settings.json
+
+.venv-silero/

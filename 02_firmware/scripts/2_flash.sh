@@ -66,4 +66,8 @@ fi
 args+=(write_flash @flash_args)
 
 echo "esptool: ${args[*]}"
+if command -v lsof >/dev/null 2>&1; then
+  echo "--- кто держит $PORT"
+  lsof "$PORT" 2>/dev/null || true
+fi
 python "$IDF_PATH/components/esptool_py/esptool/esptool.py" "${args[@]}"

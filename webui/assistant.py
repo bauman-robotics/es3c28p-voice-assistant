@@ -536,9 +536,6 @@ class Assistant:
                              "text": "CMD:micstop\n"
                                      f"CMD:micrun\nCMD:micgain {self.gain}\n"
                                      f"CMD:micstream 1\n"}, timeout=20)
-            # поток уже был поднят до загрузки модели — он «тёплый»
-            self._warmup_left = 0 if self._prestarted else self._warmup_blocks
-            self._prestarted = False
             mark = (await self._sup("POST", "/api/uart/pull",
                                     {"port": self._port, "baud": self._baud,
                                      "from": 10 ** 9}, timeout=20))["to"]
@@ -659,7 +656,6 @@ class Assistant:
                                          "text": f"CMD:micrun\nCMD:micgain {self.gain}\n"
                                                  f"CMD:micstream 1\n"}, timeout=10)
                         self.rearms += 1
-                        self._warmup_left = self._warmup_blocks   # поток поднялся заново
                     except Exception:                 # noqa: BLE001
                         pass
                     last_data = time.time()
@@ -694,6 +690,7 @@ class LiveSink:
         self.gain = 5
         self._task = None
         self._proc = None
+        self.rearms = 0
 
     def state(self) -> dict:
         return {"running": self.running, "error": self.error,
@@ -701,12 +698,43 @@ class LiveSink:
                 "gain": self.gain, "sink": self.sink,
                 "source": f"{self.sink}.monitor"}
 
+    async def _ensure_sink(self) -> tuple[bool, str]:
+        """Создать виртуальный вход dsh_mic, если его ещё нет."""
+        try:
+            p = await asyncio.create_subprocess_exec(
+                "pactl", "list", "short", "sinks",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err = await p.communicate()
+            names = []
+            for ln in out.decode("utf-8", "replace").splitlines():
+                parts = ln.split()
+                if len(parts) >= 2:
+                    names.append(parts[1])
+            if self.sink in names:
+                return True, ""
+            if self.sink != "dsh_mic":
+                return False, f"аудиовыход {self.sink} не найден"
+            p = await asyncio.create_subprocess_exec(
+                "pactl", "load-module", "module-null-sink",
+                "sink_name=dsh_mic", "sink_properties=device.description=DSH_Mic",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err = await p.communicate()
+            if p.returncode != 0:
+                return False, "pactl: " + (err.decode("utf-8", "replace") or out.decode("utf-8", "replace")).strip()
+            return True, ""
+        except Exception as e:                            # noqa: BLE001
+            return False, f"не удалось проверить аудиовыход: {e}"
+
     async def start(self, gain: int = 5) -> dict:
         if self.running:
             return {"ok": True, "detail": "уже идёт"}
         self.gain = max(0, min(int(gain), 6))
         self.error = ""
         self.seconds = 0.0
+        ok, why = await self._ensure_sink()
+        if not ok:
+            self.error = why
+            return {"ok": False, "detail": why}
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 "pacat", "--playback", f"--rate={VOSK_RATE}", "--channels=1",
@@ -760,9 +788,6 @@ class LiveSink:
                              "text": "CMD:micstop\n"
                                      f"CMD:micrun\nCMD:micgain {self.gain}\n"
                                      f"CMD:micstream 1\n"}, timeout=20)
-            # поток уже был поднят до загрузки модели — он «тёплый»
-            self._warmup_left = 0 if self._prestarted else self._warmup_blocks
-            self._prestarted = False
             mark = (await self._sup("POST", "/api/uart/pull",
                                     {"port": self._port, "baud": self._baud,
                                      "from": 10 ** 9}, timeout=20))["to"]
@@ -813,7 +838,6 @@ class LiveSink:
                                          "text": f"CMD:micrun\nCMD:micgain {self.gain}\n"
                                                  f"CMD:micstream 1\n"}, timeout=10)
                         self.rearms += 1
-                        self._warmup_left = self._warmup_blocks   # поток поднялся заново
                     except Exception:                 # noqa: BLE001
                         pass
                     last_data = time.time()

@@ -346,14 +346,20 @@
 
         <div class="row" style="margin-top:10px">
           <button id="mic-rec" onclick="micRecord()">Записать</button>
-          <button id="mic-mon" onclick="micToggleMonitor()">Мониторинг</button>
-          <button id="mic-live" onclick="micLiveToggle()">Поток в ПК</button>
+          <button id="mic-mon" onclick="micToggleMonitor()"
+                  title="Только индикатор уровня; звук на ПК не передаётся">Мониторинг</button>
+          <button id="mic-live" onclick="micLiveToggle()"
+                  title="Звук платы в виртуальный микрофон dsh_mic">Поток в ПК</button>
           <span class="muted" id="mic-status"></span>
         </div>
 
         <div class="row" style="margin-top:8px">
           <span class="muted" id="mic-live-state">поток выключен</span>
         </div>
+        <p class="muted">«Мониторинг» — только индикатор уровня с микрофона платы
+          (CMD:mic, без передачи звука на ПК). «Поток в ПК» — виртуальный
+          микрофон: звук идёт в выход <code>dsh_mic</code>, другим программам
+          нужно выбрать источник <code>dsh_mic.monitor</code>.</p>
 
         <div class="meter" style="margin-top:14px">
           <div class="meter-bar"><div class="meter-fill" id="mic-fill"></div></div>

@@ -381,3 +381,15 @@
   prompt/completion/total/cache-hit.
 - Проверено: ответ «Я голосовой ассистент устройства ES3C28P.»;
   prompt=180, completion=15, total=195, 658 мс; usage-лог пишется.
+
+### 2026-12-19 — иконка в Dock с индикацией supervisor/webui
+- Добавлены SVG-иконки `assets/icons/voice-assistant-dark*.svg` (две точки:
+  supervisor и webui/окно).
+- `scripts/sh/4_open_webui.sh` — идемпотентно поднимает supervisor и webui,
+  затем открывает вкладку через `xdg-open`.
+- `scripts/sh/9_install_launcher.sh` — ставит ярлык, иконки, autostart
+  демона и закрепляет `es3c28p-assistant.desktop` в GNOME Dock.
+- `scripts/python/webui-icon-daemon.py` — каждые 2 с меняет Icon/Comment:
+  on / webui-off / supervisor-off / off / error.
+- Проверено: ярлык в favorite-apps, вкладка Firefox открывается, лаунчер
+  поднимает остановленный webui, индикатор переходит webui-off → on.

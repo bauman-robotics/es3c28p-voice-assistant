@@ -11,6 +11,9 @@ FT6336G, ES8311, MEMS-микрофон, динамик)**.
 
 ```
 webui/                  веб-интерфейс (пути и подписи адаптированы под ESP32-S3)
+assets/icons/           SVG-иконки приложения и статусов
+scripts/sh/             лаунчер Dock и его установка
+scripts/python/         демон статуса иконки (supervisor/webui)
 tools/                  голосовые утилиты (mic_stream, voice_bridge, tts, asr_test, count_test, check_esp32)
 data/models/            локальная small-модель Vosk (в git не входит)
 02_firmware/            прошивка ESP32-S3 (ESP-IDF): display/audio/ui/proto/cobs
@@ -46,6 +49,25 @@ GUI адаптирован под ESP32-проект: смотрит в `02_firm
 ./1_supervisor_start.sh
 ./2_webui_start.sh        # http://127.0.0.1:8078
 ```
+
+## Запуск из Dock
+
+```bash
+./scripts/sh/9_install_launcher.sh
+```
+
+Устанавливает ярлык **ES3C28P Ассистент** в `~/.local/share/applications`,
+закрепляет его в GNOME Dock и добавляет autostart для демона статуса.
+Клик по иконке:
+
+- проверяет supervisor `:8095`, при необходимости запускает его;
+- проверяет webui `:8078`, при необходимости запускает его;
+- открывает вкладку Firefox с `http://127.0.0.1:8078/`.
+
+На иконке две точки: слева supervisor, справа webui/окно. Зелёная — сервис
+работает, серая — не запущен, жёлтая — не запущен/ошибка. Демон проверяет
+состояние каждые 2 секунды. Окно браузера остаётся окном Firefox; наша
+иконка — закреплённый лаунчер.
 
 ## Прошивка ESP32
 

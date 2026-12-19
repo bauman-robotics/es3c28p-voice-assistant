@@ -25,6 +25,7 @@ static lv_display_t *s_display;
 static esp_timer_handle_t s_tick_timer;
 static SemaphoreHandle_t s_lvgl_mutex;
 
+static volatile uint32_t s_frames;
 static bool s_sim_pressed;
 static int32_t s_sim_x;
 static int32_t s_sim_y;
@@ -88,6 +89,9 @@ static bool notify_lvgl_flush_ready(esp_lcd_panel_io_handle_t panel_io,
 
 static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+    if (lv_display_flush_is_last(disp)) {
+        s_frames++;
+    }
     const int32_t w = lv_area_get_width(area);
     const int32_t h = lv_area_get_height(area);
     /* ILI9341 по SPI ждёт байты старшего разряда первыми. */
@@ -168,6 +172,11 @@ static void init_touch(void)
     } else {
         ESP_LOGI(TAG, "touch FT6336G/FT5x06: ok");
     }
+}
+
+uint32_t display_frame_count(void)
+{
+    return s_frames;
 }
 
 void display_set_backlight(bool on)
@@ -268,13 +277,11 @@ bool display_touch_read(uint16_t *x, uint16_t *y)
         return false;
     }
     esp_lcd_touch_read_data(s_touch);
-    uint16_t px[1] = {0};
-    uint16_t py[1] = {0};
+    esp_lcd_touch_point_data_t pt[1];
     uint8_t cnt = 0;
-    bool pressed = esp_lcd_touch_get_coordinates(s_touch, px, py, NULL, &cnt, 1);
-    if (pressed && cnt > 0) {
-        *x = px[0];
-        *y = py[0];
+    if (esp_lcd_touch_get_data(s_touch, pt, &cnt, 1) == ESP_OK && cnt > 0) {
+        *x = pt[0].x;
+        *y = pt[0].y;
         return true;
     }
     return false;

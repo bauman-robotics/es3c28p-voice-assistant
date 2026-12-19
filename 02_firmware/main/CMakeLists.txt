@@ -6,6 +6,8 @@ idf_component_register(
         "display.c"
         "audio.c"
         "ui.c"
+        "keyboard.c"
+        "cube.c"
         "proto.c"
         "fonts/lv_font_cyr14.c"
         "fonts/lv_font_menu18.c"

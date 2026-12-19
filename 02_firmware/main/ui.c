@@ -2,6 +2,8 @@
 #include "display.h"
 #include "audio.h"
 #include "proto.h"
+#include "keyboard.h"
+#include "cube.h"
 
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -386,11 +388,42 @@ static void placeholder(const char *title)
     ui_unlock();
 }
 
-void ui_show_cube(void) { placeholder("Куб (3D) — переносится"); }
-void ui_show_keyboard(void) { placeholder("Клавиатура — переносится"); }
+void ui_show_cube(void)
+{
+    ui_lock();
+    ui_reset_screen_locked();
+    create_cube_screen();
+    add_menu_button_real();
+    ui_unlock();
+}
+
+void ui_show_keyboard(void)
+{
+    ui_lock();
+    ui_reset_screen_locked();
+    create_keyboard_screen();
+    ui_unlock();
+}
 void ui_show_touch_calib(void) { placeholder("Калибровка тача"); }
 void ui_show_calib_menu(void) { placeholder("Калибровка тача"); }
 void ui_show_touch_test(void) { placeholder("Тест тача"); }
+
+void ui_set_sink(void *ta)
+{
+    ui_lock();
+    s_sink_ta = (lv_obj_t *)ta;
+    ui_unlock();
+}
+
+void ui_register_mode_timer(void *timer)
+{
+    ui_lock();
+    if (s_mode_timer) {
+        lv_timer_delete(s_mode_timer);
+    }
+    s_mode_timer = (lv_timer_t *)timer;
+    ui_unlock();
+}
 
 void ui_host_set_font(int idx)
 {

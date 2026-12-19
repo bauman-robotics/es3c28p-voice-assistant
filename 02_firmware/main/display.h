@@ -21,5 +21,6 @@ void display_touch_sim_release(void);
 void display_touch_sim_show(int32_t x, int32_t y);
 
 void display_set_backlight(bool on);
+uint32_t display_frame_count(void);
 
 #endif

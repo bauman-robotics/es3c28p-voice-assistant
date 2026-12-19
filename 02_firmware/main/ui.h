@@ -26,6 +26,8 @@ int ui_host_get_font(void);
 
 /* Добавить строку в текущее текстовое окно (bigtext/asr/keyboard). */
 void ui_text_append(const char *text);
+void ui_set_sink(void *ta);
+void ui_register_mode_timer(void *timer);
 
 /* Бинарный протокол: картинка RGB565. */
 void ui_image_begin(int w, int h);

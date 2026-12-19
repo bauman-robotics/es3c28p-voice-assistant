@@ -276,6 +276,12 @@ static void handle_cmd(const char *cmd)
 {
     char b[256];
 
+    /* Идентификация платы для выбора порта на хосте. */
+    if (strcmp(cmd, "id") == 0) {
+        proto_send_line("BOARD:ESP32S3");
+        return;
+    }
+
     /* ---- микрофон ---- */
     if (strcmp(cmd, "micrun") == 0) {
         audio_mic_run(true);

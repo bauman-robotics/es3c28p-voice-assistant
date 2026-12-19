@@ -42,3 +42,6 @@ sdkconfig.old
 
 # локальные настройки прошивки
 02_firmware/flash_opts.env
+
+# записи для сравнения плат
+data/compare/

@@ -84,12 +84,13 @@ static void emit_sample(int16_t v)
 
 static void feed_input(int16_t sample)
 {
-    /* ES8311 уже даёт +30 дБ аппаратного усиления микрофона (как в
-     * референсе xiaozhi для ES3C28P). Протокольное CMD:micgain 0..6
-     * сохраняет прежнюю шкалу x1..x64: gain=5 — это x32 суммарно, т.е.
-     * аппаратные +30 дБ и software shift=0. */
+    /* ES8311 даёт +30 дБ аппаратного усиления микрофона (как в
+     * референсе xiaozhi для ES3C28P) — это поднимает «сырой» уровень
+     * ES8311 примерно до уровня INMP441 у STM32. Протокольный
+     * CMD:micgain 0..6 по-прежнему задаёт software shift 0..6
+     * (x1..x64), поэтому gain=5 у обеих плат означает x32. */
     int32_t v = sample;
-    int shift = s_gain_shift - 5;
+    int shift = s_gain_shift;
     if (shift > 0) {
         v <<= shift;
     } else if (shift < 0) {

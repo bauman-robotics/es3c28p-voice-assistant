@@ -9,6 +9,13 @@
 #define APP_IFACE_NONE 2
 
 #define APP_IFACE APP_IFACE_CDC
+
+/* Аудиотракт: 16 кГц — исходный вариант, 24 кГц — референс платы xiaozhi. */
+#define AUDIO_IN_RATE 16000
+#define MIC_HW_GAIN_DB 30
+/* Узкий notch на 8 кГц (имеет смысл только при AUDIO_IN_RATE > 16 кГц). */
+#define MIC_NOTCH_8K 0
+
 #define ENABLE_IMAGE_MODE 1
 #define ENABLE_UI_MENU 1
 #define HOST_SCREEN_COMBINED 0

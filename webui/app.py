@@ -160,10 +160,14 @@ OUT_DIR = PROJ / "data" / "video"       # записи ассистента (asr
 # что разрешено менять из веба: имя -> (подпись, тип, варианты)
 CFG_EDITABLE: dict[str, tuple[str, str, list[str] | None]] = {
     "APP_IFACE": ("Интерфейс", "enum", ["APP_IFACE_CDC"]),
+    "AUDIO_IN_RATE": ("Частота I2S", "enum", ["16000", "24000"]),
+    "MIC_HW_GAIN_DB": ("Усиление ES8311, дБ", "enum", ["0", "10", "20", "30", "40"]),
+    "MIC_NOTCH_8K": ("Notch 8 кГц (только 24 кГц)", "bool", None),
     "ENABLE_IMAGE_MODE": ("Режим картинки", "bool", None),
     "ENABLE_UI_MENU": ("Старт из меню", "bool", None),
 }
-CFG_SHOW = ["APP_IFACE", "ENABLE_IMAGE_MODE", "HOST_SCREEN_COMBINED",
+CFG_SHOW = ["APP_IFACE", "AUDIO_IN_RATE", "MIC_HW_GAIN_DB", "MIC_NOTCH_8K",
+            "ENABLE_IMAGE_MODE", "HOST_SCREEN_COMBINED",
             "ENABLE_UI_MENU", "HOST_TEXT_DARK", "KEYBOARD_DARK",
             "TOUCH_LONG_PRESS_MS", "TOUCH_CALIB_EXIT_IDLE_MS",
             "DEMO_CUBE_MS", "DEMO_KEYBOARD_MS", "UART_RX_DIAG"]

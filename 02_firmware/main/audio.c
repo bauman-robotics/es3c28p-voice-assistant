@@ -1,6 +1,7 @@
 #include "audio.h"
 #include "board.h"
 #include "proto.h"
+#include "app_config.h"
 
 #include "driver/i2s_std.h"
 #include "esp_codec_dev.h"
@@ -16,7 +17,6 @@
 
 static const char *TAG = "audio";
 
-#define AUDIO_IN_RATE       16000
 #define STREAM_RATE         16740.0
 #define STREAM_STEP         ((double)AUDIO_IN_RATE / STREAM_RATE)
 #define MIC_BLOCK           512
@@ -82,6 +82,48 @@ static void emit_sample(int16_t v)
     }
 }
 
+#if MIC_NOTCH_8K
+/* Узкий notch на 8 кГц: на плате ES3C28P в спектре ES8311 видна
+ * постоянная составляющая 8 кГц. При 24 кГц её ещё можно вырезать
+ * биквадом; при 16 кГц 8 кГц — это уже Найквист, фильтр невозможен. */
+static float notch_b0 = 1.0f, notch_b1, notch_b2, notch_a1, notch_a2;
+static float notch_x1, notch_x2, notch_y1, notch_y2;
+
+static void notch_init(void)
+{
+    if (AUDIO_IN_RATE <= 16000) {
+        notch_b0 = 1.0f;
+        notch_b1 = notch_b2 = notch_a1 = notch_a2 = 0.0f;
+        return;
+    }
+    const float fs = (float)AUDIO_IN_RATE;
+    const float f0 = 8000.0f;
+    const float q = 8.0f;
+    const float w0 = 2.0f * (float)M_PI * f0 / fs;
+    const float alpha = sinf(w0) / (2.0f * q);
+    const float a0 = 1.0f + alpha;
+    notch_b0 = 1.0f / a0;
+    notch_b1 = -2.0f * cosf(w0) / a0;
+    notch_b2 = 1.0f / a0;
+    notch_a1 = notch_b1;
+    notch_a2 = (1.0f - alpha) / a0;
+    notch_x1 = notch_x2 = notch_y1 = notch_y2 = 0.0f;
+}
+
+static inline int16_t notch_apply(int16_t x)
+{
+    float y = notch_b0 * (float)x + notch_b1 * notch_x1 + notch_b2 * notch_x2
+              - notch_a1 * notch_y1 - notch_a2 * notch_y2;
+    notch_x2 = notch_x1;
+    notch_x1 = (float)x;
+    notch_y2 = notch_y1;
+    notch_y1 = y;
+    if (y > 32767.0f) y = 32767.0f;
+    if (y < -32768.0f) y = -32768.0f;
+    return (int16_t)y;
+}
+#endif
+
 static void feed_input(int16_t sample)
 {
     /* ES8311 даёт +30 дБ аппаратного усиления микрофона (как в
@@ -102,6 +144,9 @@ static void feed_input(int16_t sample)
         v = -32768;
     }
     int16_t cur = (int16_t)v;
+#if MIC_NOTCH_8K
+    cur = notch_apply(cur);
+#endif
 
     if (!s_have_prev) {
         s_prev = cur;
@@ -279,11 +324,14 @@ void audio_init(void)
         ESP_LOGE(TAG, "codec open: %d", ret);
         return;
     }
-    esp_codec_dev_set_in_gain(s_codec, 30.0f);   /* +30 дБ: уровень как у INMP441 */
+    esp_codec_dev_set_in_gain(s_codec, (float)MIC_HW_GAIN_DB);
     esp_codec_dev_set_out_vol(s_codec, 70);
 
     /* esp_codec_dev_open() уже включает оба I2S-канала (TX и RX),
      * повторный i2s_channel_enable() возвращает ESP_ERR_INVALID_STATE. */
+#if MIC_NOTCH_8K
+    notch_init();
+#endif
 
     xTaskCreate(mic_task, "mic", 8192, NULL, 5, NULL);
     ESP_LOGI(TAG, "ES8311/I2S init ok (%d Hz, stream %.0f Hz)", AUDIO_IN_RATE, STREAM_RATE);

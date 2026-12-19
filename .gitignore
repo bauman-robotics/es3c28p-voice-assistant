@@ -45,3 +45,6 @@ sdkconfig.old
 
 # записи для сравнения плат
 data/compare/
+
+# варианты записей для сравнения
+data/compare_variants/

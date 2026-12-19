@@ -72,9 +72,14 @@ def command(sup: str, port: str, baud: int, cmd: str, timeout: float = 4.0) -> s
     return buf
 
 
-def capture(sup: str, port: str, baud: int, sec: float, gain: int) -> np.ndarray:
+def setup_board(sup: str, port: str, baud: int, gain: int) -> None:
+    """Настроить микрофон до старта тона (без включения потока)."""
     command(sup, port, baud, f"CMD:micgain {gain}")
     command(sup, port, baud, "CMD:micrun")
+
+
+def capture(sup: str, port: str, baud: int, sec: float, gain: int) -> np.ndarray:
+    # Микрофон уже настроен setup_board(); здесь только включаем поток.
     m = mark(sup, port, baud)
     send(sup, port, baud, "CMD:micstream 1\n")
     samples: list[int] = []
@@ -118,7 +123,8 @@ def stats(x: np.ndarray) -> dict:
     peak = int(np.abs(x).max())
     Y = np.abs(np.fft.rfft(ac * np.hanning(len(x))))
     f = np.fft.rfftfreq(len(x), 1.0 / BOARD_RATE)
-    dom = float(f[int(np.argmax(Y))])
+    band = f >= 60.0
+    dom = float(f[band][int(np.argmax(Y[band]))]) if np.any(band) else 0.0
     return {"n": len(x), "sec": len(x) / BOARD_RATE, "peak": peak,
             "peak_dbfs": round(20 * math.log10(max(peak, 1) / 32768), 1),
             "rms": round(rms, 1),
@@ -137,15 +143,20 @@ def main() -> int:
     ap.add_argument("--gain", type=int, default=5)
     ap.add_argument("--freq", type=float, default=1000.0)
     ap.add_argument("--amp", type=float, default=0.35)
+    ap.add_argument("--volume", type=int, default=40000, help="громкость paplay, 0..65536")
     ap.add_argument("--no-play", action="store_true")
+    ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--esp-name", default="esp")
+    ap.add_argument("--stm-name", default="stm")
     a = ap.parse_args()
 
     esp = find_port(a.sup, "Espressif", "/dev/ttyACM0") if a.port_esp == "auto" else a.port_esp
     stm = find_port(a.sup, "STM32F411", "/dev/ttyACM1") if a.port_stm == "auto" else a.port_stm
     print("ESP32:", esp, " STM32:", stm)
 
-    OUT.mkdir(parents=True, exist_ok=True)
-    tone = OUT / f"sine_{int(a.freq)}Hz.wav"
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    tone = out / f"sine_{int(a.freq)}Hz.wav"
     fs_tone = 48000
     n_tone = int(fs_tone * (a.sec * 2 + 4))
     with wave.open(str(tone), "wb") as w:
@@ -157,20 +168,26 @@ def main() -> int:
             frames += struct.pack("<h", int(a.amp * 32767 * math.sin(2 * math.pi * a.freq * i / fs_tone)))
         w.writeframes(frames)
 
+    # Сначала настраиваем обе платы, потом включаем тон и потоки.
+    setup_board(a.sup, esp, a.baud, a.gain)
+    setup_board(a.sup, stm, a.baud, a.gain)
+
     proc = None
     if not a.no_play:
-        proc = subprocess.Popen(["paplay", "--volume=65536", str(tone)])
+        proc = subprocess.Popen(["paplay", f"--volume={a.volume}", str(tone)])
         time.sleep(0.7)
 
     x_esp = capture(a.sup, esp, a.baud, a.sec, a.gain)
     x_stm = capture(a.sup, stm, a.baud, a.sec, a.gain)
     if proc is not None:
         try:
-            proc.wait(timeout=30)
-        except Exception:
             proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            pass
 
-    raw_esp, raw_stm = OUT / "esp_raw.wav", OUT / "stm_raw.wav"
+    raw_esp = out / f"{a.esp_name}_raw.wav"
+    raw_stm = out / f"{a.stm_name}_raw.wav"
     write_wav(raw_esp, x_esp, BOARD_RATE)
     write_wav(raw_stm, x_stm, BOARD_RATE)
 
@@ -178,8 +195,8 @@ def main() -> int:
     # Общее усиление для прослушивания, чтобы сохранить разницу уровней.
     max_peak = max(se["peak"], ss["peak"], 1)
     boost = min(16.0, max(1.0, 30000.0 / max_peak))
-    write_wav(OUT / "esp.wav", np.clip(x_esp.astype(np.float64) * boost, -32768, 32767).astype(np.int16), BOARD_RATE)
-    write_wav(OUT / "stm.wav", np.clip(x_stm.astype(np.float64) * boost, -32768, 32767).astype(np.int16), BOARD_RATE)
+    write_wav(out / f"{a.esp_name}.wav", np.clip(x_esp.astype(np.float64) * boost, -32768, 32767).astype(np.int16), BOARD_RATE)
+    write_wav(out / f"{a.stm_name}.wav", np.clip(x_stm.astype(np.float64) * boost, -32768, 32767).astype(np.int16), BOARD_RATE)
 
     lines = [
         "Сравнение записей ESP32 и STM32 (один синус через звуковую карту)",
@@ -192,7 +209,7 @@ def main() -> int:
         "",
         f"разница RMS (ESP32 - STM32): {se['rms'] - ss['rms']:.1f} ({20 * math.log10(max(se['rms'], 1e-9) / max(ss['rms'], 1e-9)):.1f} дБ)",
     ]
-    (OUT / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out / f"report_{a.esp_name}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     return 0
 

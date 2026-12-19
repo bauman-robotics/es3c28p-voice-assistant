@@ -289,3 +289,14 @@
   ops HTTP 3.56 с (RTF 0.265); разница ~0.18 с на 5 фраз (~5 %), текст
   одинаковый. Удалённый режим пригоден; сеть добавляет ~30–70 мс на блок.
 - Записи и отчёт: `data/compare/asr_modes/` (в git не добавляются).
+
+### 2026-12-19 — сравнение всех ASR-моделей local vs ops
+- Добавлен `tools/bench_models.py`: Vosk/faster-whisper, модель грузится один
+  раз, несколько WAV, замер по файлам и RSS.
+- На 5 записях STM32 (ESP32-спикер, 13.44 с аудио) получены:
+  Vosk small local 2.92 с / ops 3.15 с; Vosk large local 3.97 с (RSS 10.7 ГБ),
+  ops OOM; Whisper small local 14.82 с / ops 22.58 с; Whisper large-v3
+  local 86.97 с / ops 160.04 с.
+- Локальная Whisper large-v3 скопирована на ops; Vosk large на ops
+  по-прежнему не запускается из-за нехватки RAM.
+- Отчёт: `data/compare/asr_modes/all_models_report.txt`.

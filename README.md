@@ -13,9 +13,12 @@ FT6336G, ES8311, MEMS-микрофон, динамик)**.
 webui/                  веб-интерфейс, перенесённый из STM32-проекта (пока без изменений)
 tools/                  голосовые утилиты (mic_stream, voice_bridge, tts, asr_test, count_test)
 data/models/            локальная small-модель Vosk (в git не входит)
-02_firmware/            прошивка ESP32-S3 (ESP-IDF) — в разработке
+02_firmware/            прошивка ESP32-S3 (ESP-IDF): display/audio/ui/proto/cobs
+   scripts/             0_install_idf_tools.sh, 1_build.sh, 2_flash.sh
 requirements.txt        Python-зависимости проекта
 .venv/                  локальное окружение Python (в git не входит)
+.espressif/             локальный тулчейн ESP-IDF (в git не входит)
+.cache/                 кэш managed-компонентов (в git не входит)
 ```
 
 ## Быстрый старт (хост-часть)
@@ -27,9 +30,24 @@ python3 -m venv .venv
 .venv/bin/python webui/app.py --port 8077
 ```
 
-GUI изначально настроен на супервизор `http://127.0.0.1:8095` и модель
-`data/models/vosk-model-small-ru-0.22`; адреса/порты будут адаптированы под новую
-плату в следующих коммитах.
+GUI пока оставлен как в STM32-проекте: он настроен на супервизор
+`http://127.0.0.1:8095` и модель `data/models/vosk-model-small-ru-0.22`.
+Адаптация GUI/супервизора под ESP32 — следующий этап; прошивка уже собирается
+и реализует тот же протокол по USB Serial/JTAG.
+
+## Прошивка ESP32
+
+```bash
+cd 02_firmware
+./scripts/0_install_idf_tools.sh   # один раз, если нет xtensa-esp32s3
+./scripts/1_build.sh
+# из обычного терминала пользователя (нужен /dev):
+./scripts/2_flash.sh
+```
+
+Сборка текущей версии: `es3c28p_voice_assistant.bin`, ~667 КБ, свободно 84 %
+раздела приложения. Подробности, пины и состояние переноса — в
+[02_firmware/README.md](02_firmware/README.md).
 
 ## Протокол
 
@@ -39,7 +57,7 @@ GUI изначально настроен на супервизор `http://127.
 - поток с микрофона — строки `M` + 4 hex на отсчёт + CRLF, частота 16 740 Гц;
 - локальная small-модель Vosk используется на ПК.
 
-Подробности протокола и прошивки — в `02_firmware/` и в документации после переноса.
+Подробности протокола и прошивки — в [02_firmware/README.md](02_firmware/README.md).
 
 ## Правила работы
 

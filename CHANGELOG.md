@@ -23,3 +23,19 @@
 - Добавлены COBS-кодек и стартовый `main.c` с USB Serial/JTAG эхом.
 - Целевые managed-компоненты: `lvgl 9.2`, `esp_lcd_ili9341`,
   `esp_lcd_touch_ft5x06`, `esp_codec_dev`.
+
+### 2026-12-19 — ESP32: экран, звук, протокол
+- Собран ESP-IDF-проект `02_firmware/` под `esp32s3`:
+  `display.c` (ILI9341V + LVGL 9.2 + FT6336G), `audio.c` (ES8311, I2S,
+  ресемплинг 16 кГц → 16,74 кГц), `ui.c`, `proto.c`, `cobs.c`.
+- Перенесены команды `CMD:micrun/micstop/micgain/micstream/micseq/mic`,
+  экраны меню/часы/ассистент/текст/цвета, картинка RGB565 через LVGL canvas,
+  COBS PING/CMD/TEXT/IMG.
+- Добавлены скрипты `02_firmware/scripts/{0_install_idf_tools,1_build,2_flash}.sh`.
+- Локальные зависимости: `.espressif/` (тулчейн esp32s3) и `.cache/`
+  (managed-компоненты), оба в `.gitignore`; добавлен `dependencies.lock`.
+- Создано `.venv` проекта, установлены Python-зависимости из `requirements.txt`.
+- Проверка: `idf.py build` — успешно; бинарник 0x0a31d0 (667 КБ), свободно 84 %.
+- Пока не перенесено: куб, клавиатура, калибровка, демо, полноценная
+  визуализация звука; вывод TTS на динамик; touch-ориентация и усиление
+  ES8311 требуют проверки на живой плате.

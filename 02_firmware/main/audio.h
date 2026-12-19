@@ -1,0 +1,29 @@
+#ifndef AUDIO_H
+#define AUDIO_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+
+void audio_init(void);
+
+/* Команды протокола CMD:micrun / CMD:micstop / CMD:micstream / CMD:micgain. */
+void audio_mic_run(bool on);
+void audio_mic_set_stream(bool on);
+void audio_mic_set_gain(int shift);
+int audio_mic_get_gain(void);
+
+void audio_mic_report_seq(void);
+void audio_mic_report_level(void);
+
+/* Текущий уровень для экрана визуализации. */
+int audio_get_level(void);
+
+/* Буфер последних отсчётов для будущей визуализации. */
+size_t audio_get_waveform(int16_t *out, size_t n);
+
+/* Выход на динамик (пока для будущего TTS/подсказок). */
+void audio_set_volume(int volume);
+int audio_write(const int16_t *samples, size_t count);
+
+#endif

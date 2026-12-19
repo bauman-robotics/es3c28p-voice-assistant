@@ -1,6 +1,7 @@
 # === окружение и кэш ===
 .venv/
 .espressif/
+.cache/
 __pycache__/
 *.py[co]
 .pytest_cache/
@@ -31,7 +32,6 @@ supervisor/data/
 # === ESP-IDF ===
 build/
 managed_components/
-dependencies.lock
 sdkconfig.old
 
 # === внутренние заметки агентов ===

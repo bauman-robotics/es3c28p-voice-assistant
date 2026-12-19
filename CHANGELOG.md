@@ -300,3 +300,8 @@
 - Локальная Whisper large-v3 скопирована на ops; Vosk large на ops
   по-прежнему не запускается из-за нехватки RAM.
 - Отчёт: `data/compare/asr_modes/all_models_report.txt`.
+
+### 2026-12-19 — docs: отчёт №1 по ASR-моделям
+- Создана папка `docs/` с индексом `docs/README.md`.
+- Отчёт №1: `docs/1_asr_models_benchmark.md` — методика и результаты
+  сравнения Vosk small/large и Whisper small/large-v3 локально и на ops.

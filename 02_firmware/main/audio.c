@@ -144,6 +144,10 @@ static void mic_task(void *arg)
             s_restart = false;
             reset_mic_state();
         }
+        if (!s_codec) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         int ret = esp_codec_dev_read(s_codec, in, (int)sizeof(in));
         if (ret != ESP_CODEC_DEV_OK) {
             ESP_LOGW(TAG, "codec read: %d", ret);
@@ -308,7 +312,7 @@ void audio_mic_set_gain(int shift)
     if (shift >= 0) {
         snprintf(b, sizeof(b), "[MIC] усиление: x%d (shift=%d)", 1 << shift, shift);
     } else {
-        snprintf(b, sizeof(b), "[MIC] ослабление: /%d (shift=%d)", 1 << -shift, shift);
+        snprintf(b, sizeof(b), "[MIC] усиление: x1/%d (shift=%d)", 1 << -shift, shift);
     }
     proto_send_line(b);
 }

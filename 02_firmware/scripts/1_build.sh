@@ -29,7 +29,7 @@ if [ "${1:-}" = "clean" ]; then
   exit 0
 fi
 
-if [ ! -x "$IDF_PATH/export.sh" ]; then
+if [ ! -f "$IDF_PATH/export.sh" ]; then
   echo "нет ESP-IDF: $IDF_PATH" >&2
   exit 1
 fi

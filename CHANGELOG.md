@@ -303,5 +303,9 @@
 
 ### 2026-12-19 — docs: отчёт №1 по ASR-моделям
 - Создана папка `docs/` с индексом `docs/README.md`.
-- Отчёт №1: `docs/1_asr_models_benchmark.md` — методика и результаты
+- Отчёт №1: `docs/01_asr_models_benchmark.md` — методика и результаты
   сравнения Vosk small/large и Whisper small/large-v3 локально и на ops.
+
+### 2026-12-19 — docs: отчёт №1 переименован
+- `docs/1_asr_models_benchmark.md` → `docs/01_asr_models_benchmark.md`;
+  ссылки в индексе и CHANGELOG обновлены.

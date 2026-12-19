@@ -293,6 +293,24 @@ static void handle_cmd(const char *cmd)
     if (strcmp(cmd, "text") == 0) { ui_show_bigtext(); proto_send_line("[CMD] bigtext"); return; }
     if (strcmp(cmd, "asr") == 0) { ui_show_asr(); proto_send_line("[CMD] ассистент"); return; }
     if (strcmp(cmd, "audio") == 0) { ui_show_audio(); proto_send_line("[CMD] аудио"); return; }
+    if (strncmp(cmd, "audioviz", 8) == 0) {
+        int mode = atoi(cmd + 8);
+        ui_audio_set_mode(mode);
+        snprintf(b, sizeof(b), "[CMD] audioviz %d", ui_audio_get_mode());
+        proto_send_line(b);
+        return;
+    }
+    if (strncmp(cmd, "audioperiod", 11) == 0) {
+        int ms = atoi(cmd + 11);
+        ui_audio_set_period(ms);
+        snprintf(b, sizeof(b), "[CMD] audioperiod %d", ui_audio_get_period());
+        proto_send_line(b);
+        return;
+    }
+    if (strcmp(cmd, "audiotime") == 0) {
+        ui_audio_report();
+        return;
+    }
     if (strcmp(cmd, "colors") == 0) { ui_show_colors(); proto_send_line("[CMD] colors"); return; }
     if (strcmp(cmd, "demo") == 0) { proto_send_line("[CMD] demo в ESP32-порте пока не перенесено"); return; }
     if (strcmp(cmd, "stopdemo") == 0) { proto_send_line("[CMD] stopdemo"); return; }

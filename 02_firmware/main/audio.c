@@ -296,6 +296,16 @@ void audio_mic_run(bool on)
     }
 }
 
+bool audio_mic_run_active(void)
+{
+    return s_mic_run;
+}
+
+bool audio_mic_stream_active(void)
+{
+    return s_stream_on;
+}
+
 void audio_mic_set_stream(bool on)
 {
     s_stream_on = on;

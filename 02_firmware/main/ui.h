@@ -20,6 +20,12 @@ void ui_show_bigtext(void);
 void ui_show_asr(void);
 void ui_show_colors(void);
 void ui_show_audio(void);
+void ui_audio_stop(void);
+void ui_audio_set_mode(int mode);
+int ui_audio_get_mode(void);
+void ui_audio_report(void);
+void ui_audio_set_period(int ms);
+int ui_audio_get_period(void);
 
 void ui_host_set_font(int idx);
 int ui_host_get_font(void);

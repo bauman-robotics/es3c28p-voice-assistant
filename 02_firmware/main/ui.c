@@ -4,6 +4,7 @@
 #include "proto.h"
 #include "keyboard.h"
 #include "cube.h"
+#include "audio_screen.h"
 
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -120,6 +121,7 @@ static void ui_reset_screen_locked(void)
         audio_mic_run(false);
         proto_send_line("[ASR] off");
     }
+    ui_audio_stop();
     reset_objects_locked();
     set_screen_dark();
 }
@@ -320,34 +322,11 @@ void ui_show_clock(void)
     ui_unlock();
 }
 
-static void audio_timer_cb(lv_timer_t *t)
-{
-    lv_obj_t *lbl = (lv_obj_t *)lv_timer_get_user_data(t);
-    if (lbl) {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "Уровень: %d", audio_get_level());
-        lv_label_set_text(lbl, buf);
-    }
-}
-
 void ui_show_audio(void)
 {
     ui_lock();
     ui_reset_screen_locked();
-    lv_obj_t *scr = lv_screen_active();
-    lv_obj_t *title = lv_label_create(scr);
-    lv_label_set_text(title, "ВИЗУАЛИЗАЦИЯ ЗВУКА");
-    lv_obj_set_style_text_font(title, &lv_font_menu18, 0);
-    lv_obj_set_style_text_color(title, UI_TEXT, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 8, 4);
-
-    lv_obj_t *lbl = lv_label_create(scr);
-    lv_obj_set_style_text_font(lbl, &lv_font_cyr14, 0);
-    lv_obj_set_style_text_color(lbl, UI_TEXT_DIM, 0);
-    lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);
-    lv_label_set_text(lbl, "Уровень: 0");
-
-    s_mode_timer = lv_timer_create(audio_timer_cb, 300, lbl);
+    create_audio_screen();
     add_menu_button_real();
     ui_unlock();
 }

@@ -9,6 +9,8 @@ void audio_init(void);
 
 /* Команды протокола CMD:micrun / CMD:micstop / CMD:micstream / CMD:micgain. */
 void audio_mic_run(bool on);
+bool audio_mic_run_active(void);
+bool audio_mic_stream_active(void);
 void audio_mic_set_stream(bool on);
 void audio_mic_set_gain(int shift);
 int audio_mic_get_gain(void);

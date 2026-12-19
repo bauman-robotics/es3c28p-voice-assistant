@@ -410,6 +410,18 @@
           под текущий I2S платы.</p>
 
         <div class="row" style="margin-top:12px">
+          <label>Синтез голоса
+            <select id="spk-engine" onchange="spkSetEngine(this.value)">
+              <option value="piper" selected>Piper (локально)</option>
+              <option value="yandex">Yandex SpeechKit (облако)</option>
+            </select>
+          </label>
+          <span class="muted" id="spk-engine-state"></span>
+        </div>
+        <p class="muted">Piper работает локально без сети; Yandex — облачный.
+          Если выбранный синтез недоступен, играет готовый WAV-фолбэк.</p>
+
+        <div class="row" style="margin-top:12px">
           <label>Громкость
             <input type="range" id="spk-vol-range" min="0" max="100" step="1"
                    value="70" oninput="spkVolInput(this.value)">
@@ -1317,10 +1329,28 @@ function spkVolInput(v) {
 
 let spkVolume = 70;
 
+function spkSyncEngine(v) {
+  const sel = document.getElementById('spk-engine');
+  if (sel && v && sel.value !== v) sel.value = v;
+  const st = document.getElementById('spk-engine-state');
+  if (st) st.textContent = v === 'yandex' ? 'облако' : 'локально';
+}
+
 async function spkLoadSettings() {
   try {
     const r = await api('/api/audio/settings', null, 'GET');
     if (r.ok) { spkVolume = r.volume ?? 70; spkSetVolUi(spkVolume); }
+  } catch (e) {}
+  try {
+    const e = await api('/api/speaker/settings', null, 'GET');
+    if (e.ok) spkSyncEngine(e.engine);
+  } catch (e) {}
+}
+
+async function spkSetEngine(v) {
+  try {
+    const r = await api('/api/speaker/settings', {engine: v});
+    if (r.ok) spkSyncEngine(r.engine);
   } catch (e) {}
 }
 
@@ -1351,10 +1381,18 @@ async function spkLoadPhrases() {
 
 async function spkPlay(id) {
   const st = document.getElementById('spk-status');
-  if (st) st.textContent = 'отправляю…';
+  const engine = document.getElementById('spk-engine')?.value || 'piper';
+  if (st) st.textContent = 'синтез: ' + engine + '…';
   try {
-    const r = await api('/api/speaker/play', {id});
-    if (st) st.textContent = r.ok ? ('играет: ' + id + ' (' + r.sec + ' с)') : ('ошибка: ' + (r.detail || '?'));
+    const r = await api('/api/speaker/play', {id, engine});
+    if (st) {
+      if (!r.ok) st.textContent = 'ошибка: ' + (r.detail || '?');
+      else {
+        let msg = 'играет: ' + id + ' (' + r.sec + ' с, ' + (r.engine || engine) + ')';
+        if (r.source && r.source.startsWith('fallback')) msg += ' — фолбэк';
+        st.textContent = msg;
+      }
+    }
   } catch (e) {
     if (st) st.textContent = 'ошибка связи';
   }

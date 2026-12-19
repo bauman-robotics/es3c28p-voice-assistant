@@ -1,7 +1,14 @@
 [
-  {"id": "hello", "label": "Приветствие", "file": "01_hello.wav"},
-  {"id": "ready", "label": "Готово", "file": "02_ready.wav"},
-  {"id": "listening", "label": "Слушаю", "file": "03_listening.wav"},
-  {"id": "thanks", "label": "Спасибо", "file": "04_thanks.wav"},
-  {"id": "error", "label": "Ошибка", "file": "05_error.wav"}
+  {"id": "hello", "label": "Приветствие", "file": "01_hello.wav",
+   "text": "Привет! Я голосовой терминал на ESP32-S3."},
+  {"id": "ready", "label": "Готово", "file": "02_ready.wav",
+   "text": "Система готова к работе."},
+  {"id": "listening", "label": "Слушаю", "file": "03_listening.wav",
+   "text": "Слушаю вас."},
+  {"id": "thanks", "label": "Спасибо", "file": "04_thanks.wav",
+   "text": "Спасибо! До встречи."},
+  {"id": "error", "label": "Ошибка", "file": "05_error.wav",
+   "text": "Внимание! Обнаружена ошибка."},
+  {"id": "ok_thanks_please", "label": "Хорошо, спасибо, пожалуйста", "file": "06_ok_thanks_please.wav",
+   "text": "Хорошо, спасибо, пожалуйста."}
 ]

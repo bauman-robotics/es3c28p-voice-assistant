@@ -10,5 +10,8 @@ httpx
 vosk==0.3.45
 numpy
 
+# локальный TTS спикера
+piper-tts
+
 # только для скриншотов GUI: playwright install chromium
 # playwright

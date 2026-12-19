@@ -97,6 +97,34 @@ python3 -m venv .venv
 Сервер на ops: `01_ai_assistant/asr_server.py` и
 `tools/ops_asr_server.py` в этом репозитории.
 
+## Синтез голоса
+
+На вкладке **«Спикер»** есть выбор движка TTS:
+
+- **Piper (локально)** — ONNX Runtime, голос `ru_RU-irina-medium`, без сети;
+- **Yandex SpeechKit (облако)** — синтез по API.
+
+Фразы и кнопка «Хорошо, спасибо, пожалуйста» синтезируются выбранным
+движком на лету и отправляются в спикер. Если синтез не сработал, играет
+готовый WAV из `data/phrases/`. Выбор хранится в `data/speaker_settings.json`.
+
+Piper ставится локально:
+
+```bash
+.venv/bin/pip install piper-tts
+.venv/bin/python - <<'PY'
+from huggingface_hub import hf_hub_download
+base = "ru/ru_RU/irina/medium/ru_RU-irina-medium"
+for ext in (".onnx", ".onnx.json"):
+    hf_hub_download("rhasspy/piper-voices", base + ext,
+                    local_dir="data/models/tts/piper")
+PY
+```
+
+Голос должен лежать в `data/models/tts/piper/ru_RU-irina-medium.onnx`
+(рядом `.onnx.json`). Сам голос в git не входит — каталог `data/models/`
+игнорируется.
+
 ## Ограничения
 
 * Менять из веба можно только флаги из списка `CFG_EDITABLE`

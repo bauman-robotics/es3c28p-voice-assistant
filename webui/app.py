@@ -48,6 +48,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from tts import synthesize
+
 HERE = Path(__file__).resolve().parent
 PROJ = HERE.parent
 FW_DIR = PROJ / "02_firmware"
@@ -60,6 +62,8 @@ MIC_DIR = PROJ / "data" / "mic"
 ASSISTANT_MODEL = PROJ / "data" / "models" / "vosk-model-small-ru-0.22"
 PHRASES_DIR = PROJ / "data" / "phrases"
 PHRASES_JSON = PHRASES_DIR / "phrases.json"
+SPEAKER_CFG = PROJ / "data" / "speaker_settings.json"
+SPEAKER_ENGINES = ("piper", "yandex")
 SPEAKER_LOCK = asyncio.Lock()
 _MIC_LINE = re.compile(r"^M((?:[0-9A-Fa-f]{4})+)$")
 
@@ -250,6 +254,11 @@ class AudioBody(BaseModel):
 
 class SpeakerPlayBody(BaseModel):
     id: str
+    engine: str | None = None
+
+
+class SpeakerEngineBody(BaseModel):
+    engine: str = "piper"
 
 
 class SpeakerToneBody(BaseModel):
@@ -598,6 +607,36 @@ def _read_phrases() -> list[dict]:
         return []
 
 
+def _speaker_engine() -> str:
+    try:
+        e = str(json.loads(SPEAKER_CFG.read_text(encoding="utf-8")).get("engine", "piper"))
+        if e in SPEAKER_ENGINES:
+            return e
+    except Exception:                                # noqa: BLE001
+        pass
+    return "piper"
+
+
+def _save_speaker_engine(engine: str) -> None:
+    SPEAKER_CFG.parent.mkdir(parents=True, exist_ok=True)
+    SPEAKER_CFG.write_text(json.dumps({"engine": engine}, ensure_ascii=False, indent=1),
+                           encoding="utf-8")
+
+
+def _load_wav(path: Path) -> tuple["np.ndarray", int]:
+    import numpy as np
+    with wave.open(str(path), "rb") as w:
+        if w.getsampwidth() != 2:
+            raise HTTPException(400, "фраза должна быть 16-битным WAV")
+        src_rate = w.getframerate()
+        ch = w.getnchannels()
+        raw = w.readframes(w.getnframes())
+    x = np.frombuffer(raw, dtype="<i2")
+    if ch > 1:
+        x = x.reshape(-1, ch).mean(axis=1).astype(np.int16)
+    return x, src_rate
+
+
 async def _send_audio(port: str, pcm: bytes, rate: int) -> None:
     """Отправить PCM s16le mono на плату кадрами COBS.
 
@@ -647,43 +686,70 @@ async def api_speaker_phrases() -> dict:
     return {"ok": True, "phrases": out}
 
 
+async def _play_samples(port: str, x, src_rate: int, phrase_id: str,
+                        engine: str, source: str) -> dict:
+    params = await _audio_params(port)
+    if not params.get("ok"):
+        return params
+    board_rate = int(params["rate"])
+    if src_rate != board_rate:
+        from assistant import resample
+        x = resample(x, src_rate, board_rate)
+    await _send_audio(port, x.astype("<i2").tobytes(), board_rate)
+    return {"ok": True, "id": phrase_id, "engine": engine, "source": source,
+            "rate": board_rate, "samples": len(x),
+            "sec": round(len(x) / board_rate, 2)}
+
+
+@app.get("/api/speaker/settings")
+async def api_speaker_settings() -> dict:
+    return {"ok": True, "engine": _speaker_engine(),
+            "engines": list(SPEAKER_ENGINES)}
+
+
+@app.post("/api/speaker/settings")
+async def api_speaker_settings_set(body: SpeakerEngineBody) -> dict:
+    engine = (body.engine or "").strip().lower()
+    if engine not in SPEAKER_ENGINES:
+        raise HTTPException(400, "engine: piper или yandex")
+    _save_speaker_engine(engine)
+    return {"ok": True, "engine": engine}
+
+
 @app.post("/api/speaker/play")
 async def api_speaker_play(body: SpeakerPlayBody) -> dict:
     port = await pick_port()
     if not port:
         raise HTTPException(409, "нет порта")
     async with SPEAKER_LOCK:
-        return await _speaker_play_locked(port, body.id)
+        return await _speaker_play_locked(port, body.id, body.engine)
 
 
-async def _speaker_play_locked(port: str, phrase_id: str) -> dict:
+async def _speaker_play_locked(port: str, phrase_id: str,
+                               req_engine: str | None = None) -> dict:
     item = next((x for x in _read_phrases() if str(x.get("id")) == phrase_id), None)
     if not item:
         raise HTTPException(404, "фраза не найдена")
+    engine = (req_engine or _speaker_engine()).strip().lower()
+    if engine not in SPEAKER_ENGINES:
+        raise HTTPException(400, "engine: piper или yandex")
+    text = str(item.get("text") or "").strip()
     p = PHRASES_DIR / Path(str(item["file"])).name
+    if text:
+        try:
+            x, src_rate = await asyncio.to_thread(synthesize, engine, text)
+            return await _play_samples(port, x, src_rate, phrase_id, engine, "tts")
+        except Exception as e:                       # noqa: BLE001
+            # Готовый WAV (Yandex) — страховка, если Piper/сеть недоступны.
+            if p.is_file():
+                x, src_rate = _load_wav(p)
+                return await _play_samples(port, x, src_rate, phrase_id,
+                                           "yandex-file", f"fallback: {str(e)[:160]}")
+            raise HTTPException(502, f"TTS {engine}: {e}")
     if not p.is_file():
         raise HTTPException(404, "нет файла фразы")
-    params = await _audio_params(port)
-    if not params.get("ok"):
-        return params
-    board_rate = int(params["rate"])
-    with wave.open(str(p), "rb") as w:
-        if w.getsampwidth() != 2:
-            raise HTTPException(400, "фраза должна быть 16-битным WAV")
-        src_rate = w.getframerate()
-        ch = w.getnchannels()
-        raw = w.readframes(w.getnframes())
-    import numpy as np
-    x = np.frombuffer(raw, dtype="<i2")
-    if ch > 1:
-        x = x.reshape(-1, ch).mean(axis=1).astype(np.int16)
-    if src_rate != board_rate:
-        from assistant import resample
-        x = resample(x, src_rate, board_rate)
-    pcm = x.astype("<i2").tobytes()
-    await _send_audio(port, pcm, board_rate)
-    return {"ok": True, "id": phrase_id, "rate": board_rate,
-            "samples": len(x), "sec": round(len(x) / board_rate, 2)}
+    x, src_rate = _load_wav(p)
+    return await _play_samples(port, x, src_rate, phrase_id, "yandex-file", "file")
 
 
 @app.post("/api/speaker/tone")

@@ -51,3 +51,14 @@
 - `display.c` отдаёт `display_frame_count`; тач переведён на
   `esp_lcd_touch_get_data` без deprecated-предупреждения.
 - Сборка: `es3c28p_voice_assistant.bin` — 0xa5770 (677 КБ), свободно 84 %.
+
+### 2026-12-19 — собственный супервизор и скрипты запуска
+- Добавлен `supervisor/supervisor.py`: совместим с GUI, собирает и прошивает
+  ESP-IDF через `02_firmware/scripts/1_build.sh` и `2_flash.sh`.
+- Для `/dev/ttyACM*` фоновый читатель и writer используют ключ только по
+  устройству, а не по `(порт, baud)`: исключён второй читатель и деление потока.
+- Добавлены корневые скрипты `0_supervisor_stop.sh`, `1_supervisor_start.sh`,
+  `2_webui_start.sh` (:8078), `3_webui_stop.sh`; чужие супервизоры на порту
+  не останавливаются.
+- Новый супервизор проверен на тестовом порту 8196: `/api/ping`, `/api/status`,
+  `/api/ports` и поле `project` работают; проект и путь к прошивке корректны.

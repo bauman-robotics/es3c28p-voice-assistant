@@ -15,6 +15,11 @@ tools/                  голосовые утилиты (mic_stream, voice_bri
 data/models/            локальная small-модель Vosk (в git не входит)
 02_firmware/            прошивка ESP32-S3 (ESP-IDF): display/audio/ui/proto/cobs
    scripts/             0_install_idf_tools.sh, 1_build.sh, 2_flash.sh
+supervisor/             HTTP-супервизор :8095 (UART/сборка/прошивка ESP-IDF)
+0_supervisor_stop.sh    остановить супервизор
+1_supervisor_start.sh   запустить супервизор
+2_webui_start.sh        запустить GUI на :8078
+3_webui_stop.sh         остановить GUI
 requirements.txt        Python-зависимости проекта
 .venv/                  локальное окружение Python (в git не входит)
 .espressif/             локальный тулчейн ESP-IDF (в git не входит)
@@ -32,8 +37,13 @@ python3 -m venv .venv
 
 GUI пока оставлен как в STM32-проекте: он настроен на супервизор
 `http://127.0.0.1:8095` и модель `data/models/vosk-model-small-ru-0.22`.
-Адаптация GUI/супервизора под ESP32 — следующий этап; прошивка уже собирается
-и реализует тот же протокол по USB Serial/JTAG.
+Новый супервизор проекта тоже слушает `:8095` и совместим по API; для работы
+с ESP32 остановите старый STM32-супервизор и запустите:
+
+```bash
+./1_supervisor_start.sh
+./2_webui_start.sh        # http://127.0.0.1:8078
+```
 
 ## Прошивка ESP32
 

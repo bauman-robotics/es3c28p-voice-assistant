@@ -10,7 +10,7 @@ FT6336G, ES8311, MEMS-микрофон, динамик)**.
 ## Структура
 
 ```
-webui/                  веб-интерфейс, перенесённый из STM32-проекта (пока без изменений)
+webui/                  веб-интерфейс (пути и подписи адаптированы под ESP32-S3)
 tools/                  голосовые утилиты (mic_stream, voice_bridge, tts, asr_test, count_test, check_esp32)
 data/models/            локальная small-модель Vosk (в git не входит)
 02_firmware/            прошивка ESP32-S3 (ESP-IDF): display/audio/ui/proto/cobs
@@ -36,8 +36,9 @@ python3 -m venv .venv
 # или вручную: .venv/bin/python webui/app.py --port 8078
 ```
 
-GUI пока оставлен как в STM32-проекте: он настроен на супервизор
-`http://127.0.0.1:8095` и модель `data/models/vosk-model-small-ru-0.22`.
+GUI адаптирован под ESP32-проект: смотрит в `02_firmware`, конфиг
+`02_firmware/main/app_config.h`, супервизор `http://127.0.0.1:8095` и модель
+`data/models/vosk-model-small-ru-0.22`.
 Новый супервизор проекта тоже слушает `:8095` и совместим по API; для работы
 с ESP32 остановите старый STM32-супервизор и запустите:
 

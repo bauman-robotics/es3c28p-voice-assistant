@@ -143,3 +143,18 @@
   пик 1332 (-27.8 dBFS), rms 32, файл `data/mic/mic_20261219_141121.wav`.
   До усиления пик был ~150–190 при том же `gain=5`.
 - Сборка после усиления: `0xa6590` (681 КБ), свободно 84 %.
+
+### 2026-12-19 — адаптация GUI под ESP32 и прошивка при открытом GUI
+- `webui/app.py` и `webui/static/index.html`: `FW_DIR` → `02_firmware`,
+  конфиг → `main/app_config.h`, картинки → `data/photos`, подписи
+  STM32/INMP441/XPT2046 заменены на ESP32-S3/ES8311/FT6336G, порт по
+  умолчанию 8078, список команд обновлён под ESP32.
+- Добавлен `02_firmware/main/app_config.h`; `ENABLE_UI_MENU` и
+  `ENABLE_IMAGE_MODE` реально используются в `ui.c`/`proto.c`. Из GUI
+  редактируются `APP_IFACE` (CDC), `ENABLE_IMAGE_MODE`, `ENABLE_UI_MENU`.
+- `webui /api/reset` переведён на новый маршрут супервизора `/api/esp/reset`.
+- Супервизор на время прошивки выставляет `UART_SUSPENDED`, закрывает все
+  UART-tap и writer, а новые запросы к UART временно отклоняет. Проверено:
+  `/api/flash` успешно прошил плату при открытом GUI `:8078` и работающем
+  фоновом опросе; `/api/esp/reset` сбрасывает ESP32 в приложение.
+- Сборка: `es3c28p_voice_assistant.bin` — 681 360 байт.

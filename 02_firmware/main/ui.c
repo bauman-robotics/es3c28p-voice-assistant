@@ -4,6 +4,7 @@
 #include "proto.h"
 #include "keyboard.h"
 #include "cube.h"
+#include "app_config.h"
 #include "audio_screen.h"
 
 #include "esp_heap_caps.h"
@@ -502,6 +503,10 @@ static void ui_task(void *arg)
 void ui_init(void)
 {
     s_ui_mutex = xSemaphoreCreateRecursiveMutex();
+#if ENABLE_UI_MENU
     ui_show_menu();
+#else
+    ui_show_clock();
+#endif
     xTaskCreate(ui_task, "ui", 8192, NULL, 4, NULL);
 }

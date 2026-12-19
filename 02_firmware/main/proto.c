@@ -1,4 +1,5 @@
 #include "proto.h"
+#include "app_config.h"
 #include "cobs.h"
 #include "ui.h"
 #include "audio.h"
@@ -344,6 +345,14 @@ static void handle_cmd(const char *cmd)
     }
 
     /* ---- картинка по текстовому пути ---- */
+    if (strncmp(cmd, "imgbegin", 8) == 0 ||
+        strncmp(cmd, "imghex", 6) == 0 ||
+        strcmp(cmd, "imgend") == 0) {
+#if !ENABLE_IMAGE_MODE
+        proto_send_line("[IMG] приём картинки выключен");
+        return;
+#endif
+    }
     if (strncmp(cmd, "imgbegin", 8) == 0) {
         int w = 0, h = 0;
         if (sscanf(cmd + 8, "%d %d", &w, &h) == 2) {

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Веб-интерфейс платы STM32F411 + ILI9341 + LVGL.
+"""Веб-интерфейс платы ESP32-S3 ES3C28P + ILI9341 + LVGL.
 
 Запуск:
-    .venv/bin/python webui/app.py --port 8077
-    затем открыть http://127.0.0.1:8077
+    .venv/bin/python webui/app.py --port 8078
+    затем открыть http://127.0.0.1:8078
 
 Работа с железом не дублируется: приложение проксирует запросы к супервизору
 (127.0.0.1:8095), у которого уже есть доступ к портам, ST-Link и сборке.
@@ -47,10 +47,11 @@ from pydantic import BaseModel
 
 HERE = Path(__file__).resolve().parent
 PROJ = HERE.parent
-FW_DIR = PROJ / "ILI9341_stm32f411_LVGL"
-CONFIG_H = FW_DIR / "Core" / "Inc" / "config.h"
-PHOTOS = FW_DIR / "photos"
+FW_DIR = PROJ / "02_firmware"
+CONFIG_H = FW_DIR / "main" / "app_config.h"
+PHOTOS = PROJ / "data" / "photos"
 UPLOADS = PHOTOS / "uploads"
+PHOTOS.mkdir(parents=True, exist_ok=True)
 CAMERA = PROJ / "data" / "camera"
 MIC_DIR = PROJ / "data" / "mic"
 ASSISTANT_MODEL = PROJ / "data" / "models" / "vosk-model-small-ru-0.22"
@@ -64,7 +65,7 @@ MIC_FS = 16740
 SUP = "http://127.0.0.1:8095"          # супервизор с доступом к железу
 BAUD = 512000
 
-app = FastAPI(title="ILI9341 STM32F411 — веб-интерфейс")
+app = FastAPI(title="ES3C28P ESP32-S3 — веб-интерфейс")
 
 # картинки README ссылаются относительными путями (photos/menu.jpg)
 if PHOTOS.is_dir():
@@ -158,12 +159,9 @@ OUT_DIR = PROJ / "data" / "video"       # записи ассистента (asr
 
 # что разрешено менять из веба: имя -> (подпись, тип, варианты)
 CFG_EDITABLE: dict[str, tuple[str, str, list[str] | None]] = {
-    "APP_IFACE": ("Интерфейс", "enum", ["APP_IFACE_CDC", "APP_IFACE_UART", "APP_IFACE_NONE"]),
+    "APP_IFACE": ("Интерфейс", "enum", ["APP_IFACE_CDC"]),
     "ENABLE_IMAGE_MODE": ("Режим картинки", "bool", None),
-    "HOST_SCREEN_COMBINED": ("Текст и картинка в одном пункте", "bool", None),
     "ENABLE_UI_MENU": ("Старт из меню", "bool", None),
-    "HOST_TEXT_DARK": ("Экран хоста: тёмный стиль", "bool", None),
-    "KEYBOARD_DARK": ("Клавиатура: тёмный стиль", "bool", None),
 }
 CFG_SHOW = ["APP_IFACE", "ENABLE_IMAGE_MODE", "HOST_SCREEN_COMBINED",
             "ENABLE_UI_MENU", "HOST_TEXT_DARK", "KEYBOARD_DARK",
@@ -227,7 +225,7 @@ class PlayBody(BaseModel):
 
 class MicRecBody(BaseModel):
     ms: int = 3000      # по умолчанию 3 с (в GUI выбор 3..30 с шагом 3)
-    gain: int = 5        # x32 — рабочее усиление для INMP441
+    gain: int = 5        # x32 суммарно (ES8311 +30 дБ и software shift 0)
 
 
 class MicLevelBody(BaseModel):
@@ -999,40 +997,30 @@ COMMANDS: list[tuple[str, str]] = [
     ("colors", "эталонные цветные полосы"),
     ("keyboard", "клавиатура (латиница/кириллица)"),
     ("text", "большое текстовое окно (экран хоста)"),
-    ("calib", "подменю калибровки тача"),
-    ("calibrun", "сразу начать калибровку"),
-    ("caltest", "экран проверки калибровки"),
-    ("calsave", "сохранить таблицу калибровки во флеш"),
-    ("calreset", "стереть пользовательскую, вернуть заводскую"),
-    ("calinfo", "что действует сейчас и есть ли запись во флеше"),
-    ("demo", "автономное демо (сценарий ~80 с)"),
-    ("stopdemo", "остановить демо"),
-    ("demopause [0]", "пауза демо (0 — продолжить)"),
-    ("demorestart", "начать демо заново с первого шага"),
+    ("calib", "подменю калибровки тача (заглушка)"),
+    ("calibrun", "экран калибровки тача (заглушка)"),
+    ("caltest", "экран проверки тача (заглушка)"),
     ("tap X Y", "эмуляция касания (нажать и отпустить)"),
     ("down X Y", "нажать и держать"),
     ("up", "отпустить"),
     ("dot on|off", "показывать маркер эмуляции касания"),
-    ("time HH:MM[:SS]", "установить время (без аргумента — текущее)"),
-    ("date DD.MM.YYYY", "установить дату (без аргумента — текущая)"),
+    ("time HH:MM[:SS]", "установить время"),
+    ("date DD.MM.YYYY", "установить дату"),
     ("imgbegin W H", "начать приём картинки (W×H, до 320×240)"),
-    ("imghex <hex>", "пиксели RGB565 кусками (медленный путь)"),
+    ("imghex <hex>", "пиксели RGB565 кусками"),
     ("imgend", "завершить приём картинки"),
-    ("fillcolor RRGGBB", "залить экран цветом RGB565 (проверка панели)"),
+    ("fillcolor RRGGBB", "залить экран цветом RGB565"),
     ("audio", "экран визуализации звука"),
     ("audioviz N", "вариант 0 осц, 1 спектр, 2 зеркальный, 3 оба, 4 без"),
     ("audioperiod N", "период кадров визуализации, мс"),
     ("audiotime", "статистика кадров визуализации"),
-    ("asr", "экран ассистента — распознанный текст с ПК"),
-    ("micrun", "включить приём с микрофона (такт I2S)"),
+    ("asr", "экран ассистента"),
+    ("micrun", "включить приём с микрофона"),
     ("micstop", "выключить приём"),
     ("micgain N", "усиление 0..6 (x1..x64)"),
-    ("micseq", "счётчики приёма, фаза, усиление, состояние лампы"),
+    ("micseq", "счётчики приёма и усиление"),
     ("mic", "один замер уровня (пик, dBFS, rms, размах)"),
-    ("micdma N", "сырые 16-битные слова из DMA-буфера"),
     ("micstream 0|1", "поток звука на хост (строки M+hex)"),
-    ("led 0|1", "прямая проверка лампы PC13 (odr/idr/moder)"),
-    ("textfont 0|1", "шрифт окна «Экран хоста»: 0 — 14 px, 1 — 18 px"),
 ]
 
 BINARY_OPS: list[tuple[str, str]] = [
@@ -1076,7 +1064,7 @@ async def api_flash() -> dict:
 
 @app.post("/api/reset")
 async def api_reset() -> dict:
-    r = await sup("POST", "/api/stlink/reset", {}, timeout=60)
+    r = await sup("POST", "/api/esp/reset", {}, timeout=30)
     # после сброса плата переподключается — дадим ей время
     time.sleep(1.5)
     return r
@@ -1095,7 +1083,7 @@ async def api_snapshot() -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="веб-интерфейс платы")
-    ap.add_argument("--port", type=int, default=8077)
+    ap.add_argument("--port", type=int, default=8078)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--reload", action="store_true")
     a = ap.parse_args()

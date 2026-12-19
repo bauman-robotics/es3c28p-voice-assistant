@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Плата STM32F411 · ILI9341 · LVGL</title>
+<title>Плата ESP32-S3 · ES3C28P · LVGL</title>
 <style>
   /* Тёмная тема lichess.org: коричнево-чёрный фон, зелёный акцент */
   :root{
@@ -115,7 +115,7 @@
 <body>
 
 <header>
-  <h1>Плата <span>STM32F411</span> · ILI9341 · LVGL 9</h1>
+  <h1>Плата <span>ESP32-S3</span> · ES3C28P · LVGL 9</h1>
   <div class="pills">
     <div class="pill" id="p-sup">супервизор: …</div>
     <div class="pill" id="p-link">связь: проверяю…</div>
@@ -282,7 +282,7 @@
           <button class="ghost" onclick="flashNow()">Прошить собранное</button>
         </div>
         <p class="muted">После смены флагов нужна сборка; прошивка перезапускает
-          плату. Правки вносятся в <code>Core/Inc/config.h</code>.</p>
+          плату. Правки вносятся в <code>02_firmware/main/app_config.h</code>.</p>
       </div>
       <div class="card">
         <h2>Сборка</h2>
@@ -296,9 +296,9 @@
   <section id="tab-mic" class="hidden">
     <div class="grid">
       <div class="card">
-        <h2>Микрофон INMP441</h2>
-        <p class="muted">PB3 = BCLK, PA15 = WS, PB5 = данные (AF6), L/R на GND.
-           Такт держит циклический DMA, отсчёты идут потоком.</p>
+        <h2>Микрофон ES8311 + MEMS</h2>
+        <p class="muted">I2S: MCLK=4, BCLK=5, DIN=6, WS=7, DOUT=8; ES8311 на I2C 15/16,
+           усилитель PA_EN=1. Такт 16 кГц, поток на хост — 16 740 Гц.</p>
 
         <div class="row">
           <label>Усиление
@@ -451,9 +451,9 @@
     <div class="grid">
       <div class="card">
         <h2>Что это</h2>
-        <p>STM32F411CEU6 (96 МГц, 512 КБ флеш, 128 КБ RAM) + ILI9341 320×240 по SPI
-           на 48 МГц + тач XPT2046 + LVGL 9.0.0. Управление по USB CDC (или UART),
-           калибровка тача хранится в секторе 7 флеша.</p>
+        <p>ESP32-S3R8 (240 МГц, 16 МБ flash, 8 МБ OPI PSRAM) + ILI9341V 320×240
+           по SPI + ёмкостный тач FT6336G + ES8311 + LVGL 9.2.
+           Управление по USB Serial/JTAG, микрофон 16 кГц с ресемплингом в 16 740 Гц.</p>
         <table class="kv">
           <tr><td>Интерфейс команд</td><td id="i-iface">—</td></tr>
           <tr><td>Режим картинки</td><td id="i-img">—</td></tr>
@@ -464,7 +464,7 @@
       <div class="card">
         <h2>Протокол</h2>
         <p>Текстовые команды: <code>CMD:menu</code>, <code>CMD:clock</code>,
-           <code>CMD:calsave</code>, <code>CMD:tap X Y</code> и другие.</p>
+           <code>CMD:micgain 5</code>, <code>CMD:tap X Y</code> и другие.</p>
         <p>Картинка: бинарные кадры <code>0x00 &lt;COBS&gt; 0x00</code>,
            опкоды PING / IMG_BEGIN / IMG_DATA / IMG_END. Полный кадр 320×240
            передаётся ~0.37 с (≈400 КБ/с).</p>
@@ -548,11 +548,11 @@ async function loadState() {
 function renderStats(s) {
   const rows = [
     ['Портов найдено', (s.ports || []).length],
-    ['USB CDC', s.cdc ? 'да' : 'нет'],
-    ['Картинок в photos/', s.images ?? '—'],
-    ['Свободно флеша (CDC+картинка)', '32.7 КБ'],
-    ['Свободно RAM', '~1.3 КБ'],
-    ['Скорость кадра 320×240', '~0.37 с'],
+    ['USB Serial/JTAG', s.cdc ? 'да' : 'нет'],
+    ['Картинок в data/photos', s.images ?? '—'],
+    ['Flash / PSRAM', '16 МБ / 8 МБ'],
+    ['Микрофон', 'ES8311 + MEMS'],
+    ['Экран / тач', 'ILI9341V / FT6336G'],
   ];
   $('stats').innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td><b>${v}</b></td></tr>`).join('');
 }

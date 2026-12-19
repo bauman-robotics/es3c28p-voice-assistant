@@ -62,6 +62,7 @@ DEV_RE = re.compile(r"/dev/(?:ttyUSB|ttyACM)\d+")
 
 STLINK_LOCK = threading.Lock()                   # один st-flash за раз
 UART_LOCK = threading.Lock()
+UART_SUSPENDED = threading.Event()               # идёт прошивка/сброс: порт не трогать
 PROBE_TTL = 5.0
 _probe_cache: tuple[float, dict] = (0.0, {})
 START_TS = time.time()
@@ -261,6 +262,8 @@ def _get_writer(dev: str, baud: int):
 
 def uart_write(body: dict) -> dict:
     """Записать байты в последовательный порт (ответ устройства в UART)."""
+    if UART_SUSPENDED.is_set():
+        return {"ok": False, "detail": "идёт прошивка/сброс платы — UART временно занят"}
     dev = str(body.get("port") or "")
     if not DEV_RE.fullmatch(dev):
         return {"ok": False, "detail": "недопустимый порт"}
@@ -397,8 +400,30 @@ def uart_tap(dev: str, baud: int) -> UartTap:
         return t
 
 
+def uart_release_all() -> None:
+    """Закрыть всех фоновых читателей и writer перед esptool/сбросом."""
+    with _taps_lock:
+        taps = list(_taps.values())
+        _taps.clear()
+    for t in taps:
+        t.stop()
+    for t in taps:
+        t.join(timeout=2.0)
+    with _writer_lock:
+        ser = _writer.get("ser")
+        _writer["ser"] = None
+        _writer["key"] = None
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+
+
 def uart_pull(body: dict) -> dict:
     """Забрать всё, что пришло в порт с указанного смещения."""
+    if UART_SUSPENDED.is_set():
+        return {"ok": False, "detail": "идёт прошивка/сброс платы — UART временно занят"}
     dev = str(body.get("port") or "")
     if not DEV_RE.fullmatch(dev):
         return {"ok": False, "detail": "недопустимый порт"}
@@ -418,6 +443,8 @@ def uart_pull(body: dict) -> dict:
 
 def uart_capture(body: dict) -> dict:
     """Снимок порта за интервал: тот же фоновый читатель, без потери данных."""
+    if UART_SUSPENDED.is_set():
+        return {"ok": False, "detail": "идёт прошивка/сброс платы — UART временно занят"}
     dev = str(body.get("port") or "")
     if not DEV_RE.fullmatch(dev):
         return {"ok": False, "detail": "недопустимый порт (нужен /dev/ttyUSB0 или /dev/ttyACM0)"}
@@ -506,13 +533,20 @@ def flash(body: dict) -> dict:
     if body.get("port"):
         env["PORT"] = str(body["port"])
     t0 = time.time()
+    # GUI/ассистент держат фоновый UART-tap; на время esptool его надо
+    # отпустить, а новые запросы к UART — временно отклонять.
+    UART_SUSPENDED.set()
+    uart_release_all()
     try:
-        r = subprocess.run([str(script)], cwd=str(FW_DIR), capture_output=True,
-                           text=True, timeout=300, env=env)
-    except FileNotFoundError:
-        return {"ok": False, "detail": "нет скрипта прошивки", "steps": steps}
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "detail": "прошивка не уложилась в 300 с", "steps": steps}
+        try:
+            r = subprocess.run([str(script)], cwd=str(FW_DIR), capture_output=True,
+                               text=True, timeout=300, env=env)
+        except FileNotFoundError:
+            return {"ok": False, "detail": "нет скрипта прошивки", "steps": steps}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "detail": "прошивка не уложилась в 300 с", "steps": steps}
+    finally:
+        UART_SUSPENDED.clear()
     out = ((r.stdout or "") + (r.stderr or ""))
     ok = r.returncode == 0
     steps.append({"flash": {"ok": ok, "rc": r.returncode},
@@ -520,6 +554,40 @@ def flash(body: dict) -> dict:
     log_event("flash", ok, f"rc={r.returncode}")
     return {"ok": ok, "sec": round(time.time() - t0, 1),
             "steps": steps, "log_tail": out[-4000:]}
+
+
+def esp_reset(body: dict) -> dict:
+    """Сбросить ESP32-S3 в приложение (HardReset через USB Serial/JTAG)."""
+    dev = str(body.get("port") or "")
+    if not dev:
+        ports = _ports()
+        esp = [p["device"] for p in ports
+               if any("Espressif" in x for x in p.get("by_id", []))]
+        dev = esp[0] if esp else next((p["device"] for p in ports
+                                       if p["device"].startswith("/dev/ttyACM")), "")
+    if not DEV_RE.fullmatch(dev):
+        return {"ok": False, "detail": "не найден порт ESP32"}
+    if not os.path.exists(dev):
+        return {"ok": False, "detail": f"нет {dev}"}
+    UART_SUSPENDED.set()
+    uart_release_all()
+    try:
+        import serial
+        ser = serial.Serial(dev, DEF_BAUD, bytesize=8, parity="N", stopbits=1, timeout=0.2)
+        try:
+            ser.setDTR(False)
+            ser.setRTS(True)
+            time.sleep(0.2)
+            ser.setRTS(False)
+            time.sleep(0.2)
+        finally:
+            ser.close()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": f"сброс ESP32 не удался: {e}", "port": dev}
+    finally:
+        UART_SUSPENDED.clear()
+    log_event("esp/reset", True, dev)
+    return {"ok": True, "port": dev, "detail": "ESP32 сброшен (HardReset)"}
 
 
 # --------------------------------------------------------------------------- #
@@ -1320,6 +1388,7 @@ ROUTES = [
     ("POST", "/api/build", "сборка ESP-IDF (02_firmware/scripts/1_build.sh)"),
     ("POST", "/api/flash", "{build,port?} — собрать и прошить ESP32 через USB"),
     ("POST", "/api/restart", "перезапустить супервизор (в фоне, через 1 с)"),
+    ("POST", "/api/esp/reset", "{port?} — сбросить ESP32 в приложение"),
     ("POST", "/api/webui/start", "{port?} — запустить веб-интерфейс"),
     ("POST", "/api/webui/stop", "{port?} — остановить веб-интерфейс"),
     ("POST", "/api/webui/restart", "{port?} — перезапустить веб-интерфейс"),
@@ -1422,6 +1491,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(build(self._body()))
             elif method == "POST" and path == "/api/flash":
                 self._send(flash(self._body()))
+            elif method == "POST" and path == "/api/esp/reset":
+                self._send(esp_reset(self._body()))
             elif method == "POST" and path == "/api/restart":
                 self._send(restart_supervisor())
             elif method == "POST" and path == "/api/webui/start":

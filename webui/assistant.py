@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import httpx
 
 BOARD_RATE = 16740          # измеренная частота I2S на плате (WS)
 VOSK_RATE = 16000           # что ждёт модель
@@ -28,6 +29,7 @@ LINE_RE = re.compile(r"^M((?:[0-9A-Fa-f]{4})+)$")
 
 PROJ = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL = PROJ / "data" / "models" / "vosk-model-small-ru-0.22"
+OPS_ASR_URL = os.environ.get("OPS_ASR_URL", "http://192.168.31.53:18080").rstrip("/")
 
 # Команды платы для голосового ввода в чат: (фраза для грамматики, команда).
 # Грамматика Vosk резко повышает точность: модель выбирает только из этого
@@ -159,6 +161,12 @@ class Assistant:
         self.clip_ok = 0          # сколько раз удалось скопировать
         self._outbox = []        # что отправить плате (из _feed нельзя звать asyncio)
         self.screen = 2          # 0 — не трогать, 1 — визуализация, 2 — текст
+        self.asr_backend = "local"   # local | ops
+        self.remote_url = OPS_ASR_URL
+        self._remote_sid = None
+        self._remote_client = None
+        self._remote_reset = False
+        self._start_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
     def state(self) -> dict:
@@ -188,6 +196,8 @@ class Assistant:
             "screen": self.screen,
             "rate": BOARD_RATE,
             "model": self._model_path.name,   # что реально загружено
+            "asr_backend": self.asr_backend,
+            "ops_asr_url": self.remote_url,
         }
 
     # ------------------------------------------------------------------
@@ -227,6 +237,9 @@ class Assistant:
         нужен чистый старт, иначе теряются первые слова (проверено)."""
         self.paused = False
         self._warmup_left = self._warmup_blocks
+        if self.asr_backend == "ops":
+            self._remote_reset = True
+            return {"ok": True, "paused": False}
         # новый распознаватель: старый контекст (обрывки фраз) не мешает
         try:
             import vosk
@@ -242,8 +255,18 @@ class Assistant:
 
     async def start(self, gain=None, cmds=None, screen=None,
                     voice_chat=None, clipboard=None, phrases=None,
-                    model=None, record=None) -> dict:
-        """Параметры None — взять текущие настройки (их выставляет GUI)."""
+                    model=None, record=None, asr_backend=None) -> dict:
+        """Запуск под замком: сторож экрана и кнопка GUI могут стартовать
+        одновременно, и два Vosk/две ops-сессии мешали друг другу."""
+        async with self._start_lock:
+            return await self._start_locked(
+                gain=gain, cmds=cmds, screen=screen, voice_chat=voice_chat,
+                clipboard=clipboard, phrases=phrases, model=model,
+                record=record, asr_backend=asr_backend)
+
+    async def _start_locked(self, gain=None, cmds=None, screen=None,
+                            voice_chat=None, clipboard=None, phrases=None,
+                            model=None, record=None, asr_backend=None) -> dict:
         if self.running:
             return {"ok": True, "detail": "уже работает"}
         if gain is not None:
@@ -264,6 +287,10 @@ class Assistant:
             self.phrases_grammar = [str(p) for p in phrases if str(p).strip()]
         if clipboard is not None:
             self.clipboard = bool(clipboard)
+        if asr_backend is not None:
+            if str(asr_backend) not in ("local", "ops"):
+                return {"ok": False, "detail": "ASR: local или ops"}
+            self.asr_backend = str(asr_backend)
         self.grammar = None
         self.voice_cmds = []
         if self.phrases_grammar:
@@ -311,24 +338,39 @@ class Assistant:
             self._prestarted = True
         except Exception:                                # noqa: BLE001
             self._prestarted = False
-        try:
-            await asyncio.to_thread(self._load_model)
-            import vosk
-            if self._rec is not None:
-                self._retired.append(self._rec)   # не даём освободить
-            if self.grammar:
-                self._rec = vosk.KaldiRecognizer(self._model, VOSK_RATE,
-                                                 json.dumps(self.grammar, ensure_ascii=False))
-                self._start_worker()          # выделенный поток (как в BPI)
-            else:
-                self._rec = vosk.KaldiRecognizer(self._model, VOSK_RATE)
-                self._rec.SetWords(True)      # как в BPI: тайминги слов
-                self._start_worker()          # выделенный поток (как в BPI)
-        except Exception as e:                       # noqa: BLE001
+        if self.asr_backend == "ops":
+            try:
+                await self._remote_open()
+            except Exception as e:                   # noqa: BLE001
+                self.loading = False
+                self.error = f"ASR ops: {e}"
+                try:
+                    await self._sup("POST", "/api/uart/write",
+                                    {"port": self._port, "baud": self._baud,
+                                     "text": "CMD:micstream 0\nCMD:micstop\n"}, timeout=10)
+                except Exception:                    # noqa: BLE001
+                    pass
+                return {"ok": False, "detail": self.error}
             self.loading = False
-            self.error = f"модель не загрузилась: {e}"
-            return {"ok": False, "detail": self.error}
-        self.loading = False
+        else:
+            try:
+                await asyncio.to_thread(self._load_model)
+                import vosk
+                if self._rec is not None:
+                    self._retired.append(self._rec)   # не даём освободить
+                if self.grammar:
+                    self._rec = vosk.KaldiRecognizer(self._model, VOSK_RATE,
+                                                     json.dumps(self.grammar, ensure_ascii=False))
+                    self._start_worker()          # выделенный поток (как в BPI)
+                else:
+                    self._rec = vosk.KaldiRecognizer(self._model, VOSK_RATE)
+                    self._rec.SetWords(True)      # как в BPI: тайминги слов
+                    self._start_worker()          # выделенный поток (как в BPI)
+            except Exception as e:                       # noqa: BLE001
+                self.loading = False
+                self.error = f"модель не загрузилась: {e}"
+                return {"ok": False, "detail": self.error}
+            self.loading = False
 
         # Что показать на экране платы:
         #   1 — визуализацию (красиво, но отрисовка отнимает поток:
@@ -360,6 +402,11 @@ class Assistant:
         self.running = False
         self.paused = False
         self._stop_worker()
+        if self.asr_backend == "ops":
+            try:
+                await self._remote_close()
+            except Exception:                        # noqa: BLE001
+                pass
         try:
             if self._wav is not None:
                 self._wav.close()
@@ -411,6 +458,55 @@ class Assistant:
         if self._wav is None or not self.record_path:
             return
         self._wav.writeframes(pcm16.tobytes())
+
+    async def _remote_open(self) -> None:
+        if self._remote_sid:
+            await self._remote_close()
+        if self._remote_client is None:
+            self._remote_client = httpx.AsyncClient(
+                base_url=self.remote_url,
+                timeout=httpx.Timeout(15.0, connect=3.0))
+        r = await self._remote_client.post("/session")
+        r.raise_for_status()
+        data = r.json()
+        if not data.get("ok") or not data.get("id"):
+            raise RuntimeError(data.get("error") or "ops ASR: нет сессии")
+        self._remote_sid = str(data["id"])
+        self.error = ""
+
+    async def _remote_feed(self, pcm: bytes) -> tuple[str, str]:
+        for attempt in range(2):
+            if not self._remote_sid:
+                await self._remote_open()
+            r = await self._remote_client.post(
+                "/feed", params={"id": self._remote_sid}, content=pcm,
+                headers={"Content-Type": "application/octet-stream"})
+            r.raise_for_status()
+            data = r.json()
+            if data.get("ok"):
+                return str(data.get("final") or ""), str(data.get("partial") or "")
+            err = str(data.get("error") or "ops ASR: ошибка")
+            if attempt == 0 and "нет сессии" in err:
+                # Сервер перезапустился/сессия истекла — открываем новую.
+                self._remote_sid = None
+                continue
+            raise RuntimeError(err)
+        raise RuntimeError("ops ASR: нет сессии")
+
+    async def _remote_close(self) -> None:
+        sid, client = self._remote_sid, self._remote_client
+        self._remote_sid = None
+        if sid and client is not None:
+            try:
+                await client.post("/end", params={"id": sid}, timeout=5.0)
+            except Exception:                        # noqa: BLE001
+                pass
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:                        # noqa: BLE001
+                pass
+            self._remote_client = None
 
     def _worker_loop(self) -> None:
         """Выделенный поток: берёт блоки из очереди и отдаёт их в Vosk."""
@@ -539,7 +635,8 @@ class Assistant:
             mark = (await self._sup("POST", "/api/uart/pull",
                                     {"port": self._port, "baud": self._baud,
                                      "from": 10 ** 9}, timeout=20))["to"]
-            self._start_worker()          # выделенный поток распознавания
+            if self.asr_backend != "ops":
+                self._start_worker()      # выделенный поток распознавания
 
             while self.running:
                 r = await self._sup("POST", "/api/uart/pull",
@@ -633,10 +730,23 @@ class Assistant:
                         self._warmup_left -= 1
                         self.dropped += 1
                     else:
-                        try:
-                            self._audio_q.put_nowait(x16)   # забирает поток
-                        except queue.Full:
-                            self.dropped += 1               # не копим задержку
+                        if self.asr_backend == "ops":
+                            try:
+                                if self._remote_reset:
+                                    await self._remote_open()
+                                    self._remote_reset = False
+                                final, part = await self._remote_feed(x16.tobytes())
+                                if final:
+                                    self._add_phrase(final)
+                                self.partial = part
+                            except Exception as e:           # noqa: BLE001
+                                self.error = f"ASR ops: {e}"
+                                self._remote_reset = True
+                        else:
+                            try:
+                                self._audio_q.put_nowait(x16)   # забирает поток
+                            except queue.Full:
+                                self.dropped += 1               # не копим задержку
 
                 # отправить накопленное плате (фразы/команды)
                 while self._outbox:

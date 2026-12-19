@@ -292,6 +292,19 @@
         <div id="buildlog">(ещё не собирали)</div>
         <p class="muted" id="buildstat">&nbsp;</p>
       </div>
+      <div class="card">
+        <h2>Хост-настройки</h2>
+        <div class="field">
+          <label>Распознавание речи<small>ASR</small></label>
+          <select id="cfg-asr-backend" onchange="asrSetBackend(this.value)">
+            <option value="local">локально (Vosk на этом ПК)</option>
+            <option value="ops">на ops (192.168.31.53:18080)</option>
+          </select>
+        </div>
+        <p class="muted">Не требует сборки и прошивки. «ops» — Vosk small на
+          удалённой машине; локальный оркестратор по-прежнему управляет платой.
+          При смене во время работы ассистент останавливается.</p>
+      </div>
     </div>
   </section>
 
@@ -435,6 +448,12 @@
            распознаётся на ПК моделью Vosk. Фразы с командой плата выполняет.</p>
 
         <div class="row">
+          <label>Распознавание
+            <select id="asr-backend" onchange="asrSetBackend(this.value)">
+              <option value="local">локально (Vosk на этом ПК)</option>
+              <option value="ops">на ops (192.168.31.53:18080)</option>
+            </select>
+          </label>
           <label>Модель
             <select id="asr-model" onchange="asrSaveSettings()"></select>
             <span class="muted" id="asr-model-info"></span>
@@ -979,6 +998,11 @@ function asrRender(st) {
   const st1 = document.getElementById('asr-status');
   const inf = document.getElementById('asr-info');
   const btn = document.getElementById('asr-btn');
+  asrSyncBackend(st.asr_backend || 'local');
+  const msel = document.getElementById('asr-model');
+  if (msel) msel.disabled = (st.asr_backend === 'ops');
+  const minfo = document.getElementById('asr-model-info');
+  if (minfo && st.asr_backend === 'ops') minfo.textContent = 'ops: Vosk small';
   if (!log) return;
 
   if (st.loading) { st1.textContent = 'загрузка модели…'; }
@@ -1059,6 +1083,25 @@ function asrStats(st) {
     if (unit) it.append(' ' + unit);
     box.append(it);
   }
+}
+
+function asrSyncBackend(v) {
+  for (const id of ['asr-backend', 'cfg-asr-backend']) {
+    const el = document.getElementById(id);
+    if (el && el.value !== v) el.value = v;
+  }
+}
+
+async function asrSetBackend(v) {
+  try {
+    const r = await api('/api/assistant/backend', {backend: v});
+    if (!r.ok) {
+      asrSyncBackend(r.asr_backend || 'local');
+      return;
+    }
+    asrSyncBackend(r.asr_backend);
+    asrRender(r);
+  } catch (e) {}
 }
 
 function escapeHtml(s) {

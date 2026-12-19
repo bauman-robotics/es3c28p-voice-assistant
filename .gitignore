@@ -48,3 +48,5 @@ data/compare/
 
 # варианты записей для сравнения
 data/compare_variants/
+
+data/asr_settings.json

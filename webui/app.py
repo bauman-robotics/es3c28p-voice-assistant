@@ -821,6 +821,10 @@ def _wav_stats(samples: list[int]) -> dict:
 # ---------------------------------------------------------------------------
 # Ассистент: поток с платы → Vosk → текст в GUI
 # ---------------------------------------------------------------------------
+class AsrBackendBody(BaseModel):
+    backend: str = "local"
+
+
 class AsstBody(BaseModel):
     gain: int = 5
     cmds: bool = False   # голосовые команды плате по умолчанию выключены
@@ -924,6 +928,20 @@ async def api_assistant_settings(body: AsstBody) -> dict:
     return {"ok": True, **{k: a.state()[k] for k in ("gain", "cmds_on", "screen", "clipboard")}}
 
 
+@app.post("/api/assistant/backend")
+async def api_assistant_backend(body: AsrBackendBody) -> dict:
+    """Переключить распознавание: local (Vosk на ПК) или ops (192.168.31.53)."""
+    backend = (body.backend or "").strip().lower()
+    if backend not in ("local", "ops"):
+        raise HTTPException(400, "backend: local или ops")
+    a = await _get_assistant()
+    if a.running and backend != a.asr_backend:
+        await a.stop(close_screen=False)
+    a.asr_backend = backend
+    _asr_save(a)
+    return {"ok": True, **a.state()}
+
+
 @app.get("/api/assistant/state")
 async def api_assistant_state() -> dict:
     a = await _get_assistant()
@@ -965,6 +983,7 @@ def _asr_save(a) -> None:
         ASR_CFG.write_text(json.dumps({
             "gain": a.gain, "cmds": a.cmds_on, "screen": a.screen,
             "clipboard": a.clipboard, "model": a.model_name,
+            "asr_backend": a.asr_backend,
         }, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception:                                  # noqa: BLE001
         pass
@@ -1099,12 +1118,14 @@ async def _apply_saved_settings() -> None:
     a = await _get_assistant()
     if "gain" in cfg:
         a.gain = max(0, min(int(cfg["gain"]), 6))
+    a.asr_backend = "ops" if cfg.get("asr_backend") == "ops" else "local"
     a.cmds_on = bool(cfg.get("cmds", a.cmds_on))
     a.screen = int(cfg.get("screen", a.screen))
     a.clipboard = bool(cfg.get("clipboard", a.clipboard))
     if cfg.get("model"):
         await a.set_model(str(cfg["model"]))
     print(f"[asr] настройки: усиление x{1 << a.gain}, модель {a.model_name}, "
+          f"ASR {'ops' if a.asr_backend == 'ops' else 'local'}, "
           f"экран {a.screen}, команды {'вкл' if a.cmds_on else 'выкл'}")
 
 
@@ -1114,6 +1135,9 @@ async def _preload_model() -> None:
     грузит её (это ожидаемо)."""
     try:
         a = await _get_assistant()
+        if a.asr_backend == "ops":
+            print("[asr] предзагрузка локальной модели не нужна: ASR на ops")
+            return
         await asyncio.to_thread(a._load_model)
         print(f"[asr] модель предзагружена: {a.model_name}")
     except Exception as e:                             # noqa: BLE001

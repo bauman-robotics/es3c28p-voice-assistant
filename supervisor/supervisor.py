@@ -33,6 +33,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+import urllib.request
 
 HERE = Path(__file__).resolve().parent          # <проект>/supervisor
 PROJ = HERE.parent                              # корень проекта
@@ -50,6 +51,11 @@ FW_ELF = FW_DIR / "build" / "es3c28p_voice_assistant.elf"
 IDF_PATH = Path(os.environ.get("IDF_PATH", Path.home() / "esp" / "esp-idf"))
 IDF_TOOLS = PROJ / ".espressif"
 IDF_CACHE = PROJ / ".cache" / "component_manager"
+
+STM32_PROJECT = Path(os.environ.get(
+    "STM32_PROJECT", "/home/ypc/projects/31_Dsh_ili9341_stm32f411"))
+STM32_SUP_PORT = int(os.environ.get("STM32_SUP_PORT", "8096"))
+STM32_WEBUI_PORT = int(os.environ.get("STM32_WEBUI_PORT", "8077"))
 
 FLASH_BASE = "0x08000000"
 FLASH_SIZE = "0x80000"                          # 512 KiB у STM32F411CE
@@ -480,6 +486,89 @@ def uart_capture(body: dict) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# идентификация платы по UART (CMD:id, fallback CMD:micseq)
+# --------------------------------------------------------------------------- #
+def _id_send_wait(dev: str, baud: int, cmd: str, timeout: float = 0.8) -> str:
+    """Отправить CMD:<cmd> и вернуть текст, пришедший после отправки."""
+    tap = uart_tap(dev, baud)
+    mark = tap.mark()
+    time.sleep(0.05)
+    try:
+        import serial
+        ser = _get_writer(dev, baud)
+        with _writer_lock:
+            ser.write(("CMD:" + cmd + "\r\n").encode("utf-8"))
+            ser.flush()
+    except Exception as e:                            # noqa: BLE001
+        return f"__WRITE_ERROR__{e}"
+    deadline = time.time() + timeout
+    text = ""
+    while time.time() < deadline:
+        r = tap.since(mark)
+        text = r["data"].decode("utf-8", errors="replace")
+        if "BOARD:" in text or (cmd == "micseq" and "[MIC]" in text):
+            break
+        time.sleep(0.05)
+    return text
+
+
+def identify_port(body: dict) -> dict:
+    if UART_SUSPENDED.is_set():
+        return {"ok": False, "detail": "идёт прошивка/сброс платы — UART временно занят"}
+    dev = str(body.get("port") or "")
+    if not DEV_RE.fullmatch(dev):
+        return {"ok": False, "detail": "недопустимый порт"}
+    if not os.path.exists(dev):
+        return {"ok": False, "detail": f"нет {dev}"}
+    baud = int(body.get("baud") or DEF_BAUD)
+    text = _id_send_wait(dev, baud, "id")
+    m = re.search(r"BOARD:([A-Za-z0-9_+.-]+)", text)
+    board, legacy, ident = "unknown", False, ""
+    if m:
+        ident = m.group(1)
+        if ident.upper().startswith("ESP32"):
+            board = "esp32"
+        elif ident.upper().startswith("STM32"):
+            board = "stm32"
+    else:
+        text2 = _id_send_wait(dev, baud, "micseq")
+        if "[MIC]" in text2:
+            # Старая STM32-прошивка: BOARD:... не знает, но CMD:micseq отвечает.
+            board, legacy, ident = "stm32", True, "stm32-legacy"
+            text = text + "\n" + text2
+    return {"ok": True, "port": dev, "baud": baud, "board": board,
+            "legacy": legacy, "id": ident, "text": text[-2000:]}
+
+
+def _byid_board(p: dict) -> str:
+    text = " ".join(str(x) for x in (p.get("by_id") or [])).lower()
+    if "espressif" in text:
+        return "esp32"
+    if "stm32" in text or "stmicro" in text:
+        return "stm32"
+    return "unknown"
+
+
+def identify_boards() -> dict:
+    out = []
+    for p in _ports():
+        r = identify_port({"port": p["device"]})
+        board = r.get("board", "unknown") if r.get("ok") else "unknown"
+        legacy = bool(r.get("legacy")) if r.get("ok") else False
+        ident = r.get("id", "") if r.get("ok") else ""
+        error = r.get("detail", "") if not r.get("ok") else ""
+        byb = _byid_board(p)
+        # Если ответ платы потерялся из-за второго читателя/потока, USB by-id
+        # всё равно надёжно подскажет класс устройства. Явный BOARD: важнее.
+        if not ident and byb != "unknown":
+            board, ident = byb, f"by-id:{byb}"
+            legacy = (byb == "stm32")
+        out.append({**p, "board": board, "legacy": legacy,
+                    "id": ident, "error": error})
+    return {"ok": True, "ports": out}
+
+
+# --------------------------------------------------------------------------- #
 # сборка и прошивка
 # --------------------------------------------------------------------------- #
 def _firmware_env() -> dict:
@@ -624,6 +713,143 @@ def webui_control(action: str, body: dict | None = None) -> dict:
     ok = all(x[next(iter(x))]["ok"] for x in results)
     log_event(f"webui/{action}", ok, f"port={port} {results}")
     return {"ok": ok, "action": action, "port": str(port), "steps": results}
+
+
+def _board_device(board: str) -> str:
+    for p in _ports():
+        if _byid_board(p) == board:
+            return p["device"]
+    return ""
+
+
+def _http_json(url: str, method: str = "GET", payload: dict | None = None,
+               timeout: float = 2.0):
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def _service_get(url: str, timeout: float = 2.0) -> bool:
+    try:
+        _http_json(url, timeout=timeout)
+        return True
+    except Exception:                                # noqa: BLE001
+        return False
+
+
+def board_services_status() -> dict:
+    esp_dev = _board_device("esp32")
+    stm_dev = _board_device("stm32")
+    esp_web = _service_get("http://127.0.0.1:8078/api/state")
+    stm_sup = _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping")
+    stm_web = _service_get(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/state")
+    return {
+        "ok": True,
+        "boards": {
+            "esp32": {
+                "present": bool(esp_dev), "device": esp_dev,
+                "supervisor": True, "webui": esp_web,
+                "running": esp_web, "url": "http://127.0.0.1:8078/",
+            },
+            "stm32": {
+                "present": bool(stm_dev), "device": stm_dev,
+                "supervisor": stm_sup, "webui": stm_web,
+                "running": stm_sup and stm_web,
+                "url": f"http://127.0.0.1:{STM32_WEBUI_PORT}/",
+            },
+        },
+    }
+
+
+def _run_stm32_script(name: str, env: dict | None = None,
+                      timeout: int = 120) -> dict:
+    script = STM32_PROJECT / name
+    if not script.is_file():
+        return {"ok": False, "detail": f"нет {script}"}
+    e = os.environ.copy()
+    if env:
+        e.update({k: str(v) for k, v in env.items()})
+    try:
+        r = subprocess.run(["bash", str(script)], cwd=str(STM32_PROJECT), env=e,
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "detail": f"{name}: таймаут {timeout} с"}
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
+    return {"ok": r.returncode == 0, "rc": r.returncode, "detail": out[-2000:]}
+
+
+def board_service_control(board: str, action: str) -> dict:
+    if board not in ("esp32", "stm32") or action not in ("start", "stop", "restart"):
+        return {"ok": False, "detail": f"неизвестное действие: {board}/{action}"}
+    dev = _board_device(board)
+    if action == "restart":
+        board_service_control(board, "stop")
+        action = "start"
+    if action == "start" and not dev:
+        return {"ok": False, "detail": f"плата {board} не найдена"}
+
+    if board == "esp32":
+        if action == "start":
+            r = webui_control("start")
+            if r.get("ok"):
+                _http_json("http://127.0.0.1:8078/api/port", "POST",
+                           {"device": dev}, timeout=5)
+        else:
+            r = webui_control("stop")
+            for _ in range(30):
+                st = board_services_status()["boards"]["esp32"]
+                if not st["webui"]:
+                    break
+                time.sleep(0.1)
+        log_event(f"service/esp32/{action}", bool(r.get("ok")), str(r)[-500:])
+        return {**r, "board": "esp32", "action": action,
+                "services": board_services_status()}
+
+    # STM32: отдельный supervisor :8096 и webui :8077 (второй экземпляр).
+    if action == "start":
+        if not _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping"):
+            r = _run_stm32_script("1_supervisor_start.sh",
+                                  {"SUP_PORT": STM32_SUP_PORT})
+            if not r.get("ok"):
+                log_event("service/stm32/start", False, str(r)[-500:])
+                return {"ok": False, "detail": "STM32 supervisor: " + str(r.get("detail")),
+                        "board": "stm32", "action": action,
+                        "services": board_services_status()}
+        if not _service_get(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/state"):
+            r = _run_stm32_script("2_webui_start.sh", {
+                "STM32_SUP_URL": f"http://127.0.0.1:{STM32_SUP_PORT}",
+            })
+            if not r.get("ok"):
+                log_event("service/stm32/start", False, str(r)[-500:])
+                return {"ok": False, "detail": "STM32 webui: " + str(r.get("detail")),
+                        "board": "stm32", "action": action,
+                        "services": board_services_status()}
+        for _ in range(50):
+            if _service_get(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/state"):
+                break
+            time.sleep(0.2)
+        _http_json(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/port", "POST",
+                   {"device": dev}, timeout=5)
+        ok = True
+    else:
+        r1 = _run_stm32_script("3_webui_stop.sh")
+        r2 = _run_stm32_script("0_supervisor_stop.sh", {"SUP_PORT": STM32_SUP_PORT})
+        ok = bool(r1.get("ok")) and bool(r2.get("ok"))
+        for _ in range(30):
+            st = board_services_status()["boards"]["stm32"]
+            if not st["supervisor"] and not st["webui"]:
+                break
+            time.sleep(0.1)
+    log_event(f"service/stm32/{action}", ok, f"port={STM32_SUP_PORT}")
+    return {"ok": ok, "board": "stm32", "action": action,
+            "services": board_services_status()}
 
 
 def restart_supervisor() -> dict:
@@ -1380,6 +1606,9 @@ ROUTES = [
     ("POST", "/api/debug/write", "{address,hex} — записать память"),
     ("POST", "/api/debug/close", "закрыть сессию и погасить st-util"),
     ("GET", "/api/ports", "список /dev/ttyUSB* и /dev/ttyACM*"),
+    ("GET", "/api/boards", "порты и идентификация плат (CMD:id / CMD:micseq)"),
+    ("GET", "/api/services", "статус сервисов ESP32 и STM32"),
+    ("POST", "/api/services/{board}/{action}", "start/stop/restart сервиса платы"),
     ("POST", "/api/uart/capture", "{port,sec,baud,reset,delay} — лог UART"),
     ("GET", "/api/logic/status", "логический анализатор: sigrok-cli, прошивка, устройства"),
     ("POST", "/api/logic/capture", "{samplerate,samples,channels} — снять цифровые каналы в CSV"),
@@ -1410,6 +1639,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_html(self, text: str) -> None:
+        body = text.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
         if not n:
@@ -1434,6 +1672,13 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path.rstrip("/") or "/"
         try:
             if method == "GET" and path == "/":
+                try:
+                    self._send_html((HERE / "index.html").read_text(encoding="utf-8"))
+                except OSError:
+                    self._send({"name": "супервизор es3c28p-voice-assistant",
+                                "project": str(PROJ), "pid": os.getpid(),
+                                "routes": [f"{m} {p} — {d}" for m, p, d in ROUTES]})
+            elif method == "GET" and path == "/api":
                 self._send({"name": "супервизор es3c28p-voice-assistant",
                             "project": str(PROJ), "pid": os.getpid(),
                             "routes": [f"{m} {p} — {d}" for m, p, d in ROUTES]})
@@ -1443,6 +1688,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(status())
             elif method == "GET" and path == "/api/ports":
                 self._send({"ok": True, "ports": _ports()})
+            elif method == "GET" and path == "/api/boards":
+                self._send(identify_boards())
+            elif method == "GET" and path == "/api/services":
+                self._send(board_services_status())
             elif method == "GET" and path == "/api/stlink/probe":
                 self._send(stlink_probe({}))
             elif method == "POST" and path == "/api/stlink/read":
@@ -1495,6 +1744,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(esp_reset(self._body()))
             elif method == "POST" and path == "/api/restart":
                 self._send(restart_supervisor())
+            elif method == "POST" and path.startswith("/api/services/"):
+                parts = path.split("/")
+                if len(parts) == 5 and parts[3] in ("esp32", "stm32") and                         parts[4] in ("start", "stop", "restart"):
+                    self._send(board_service_control(parts[3], parts[4]))
+                else:
+                    self._send({"ok": False, "detail": f"нет действия {path}"}, 404)
             elif method == "POST" and path == "/api/webui/start":
                 self._send(webui_control("start", self._body()))
             elif method == "POST" and path == "/api/webui/stop":

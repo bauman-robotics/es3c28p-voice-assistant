@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Супервизор плат — ES3C28P / STM32</title>
+<style>
+  :root { color-scheme: dark; --bg:#141311; --panel:#1f1e1b; --panel2:#27251f;
+          --line:#38352f; --fg:#e6e2d8; --dim:#a39d90; --green:#7bc96f;
+          --yellow:#f6d32d; --red:#f06a6a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.5 system-ui,"Noto Sans",sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:22px 18px 40px; }
+  h1 { margin:0 0 3px; font-size:22px; }
+  h2 { margin:18px 0 10px; font-size:13px; text-transform:uppercase;
+       letter-spacing:.6px; color:var(--dim); }
+  .muted { color:var(--dim); }
+  .card { background:var(--panel); border:1px solid var(--line);
+          border-radius:6px; padding:14px 16px; margin-top:12px; }
+  .boards { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:12px; }
+  @media(max-width:760px){ .boards{grid-template-columns:1fr;} }
+  .board { background:var(--panel); border:1px solid var(--line);
+           border-radius:6px; padding:14px 16px; }
+  .board h3 { margin:0 0 8px; font-size:17px; }
+  .rows { margin:8px 0 12px; }
+  .rows div { display:flex; justify-content:space-between; gap:10px;
+              padding:4px 0; border-bottom:1px solid var(--line); }
+  .rows div:last-child { border-bottom:0; }
+  .rows .k { color:var(--dim); }
+  .pill { display:inline-block; padding:2px 7px; border-radius:9px;
+          background:#2c2b27; color:var(--dim); font-size:12px; }
+  .pill.ok { color:#b9f0b2; background:#1e351c; }
+  .pill.warn { color:#ffe98a; background:#3b3417; }
+  .pill.err { color:#ffb6b6; background:#3b1b1b; }
+  .actions { display:flex; gap:7px; flex-wrap:wrap; }
+  button, .btn { background:#4a5a3b; color:#fff; border:0; border-radius:4px;
+                 padding:7px 11px; cursor:pointer; font:inherit; text-decoration:none;
+                 display:inline-block; }
+  button:hover, .btn:hover { background:#5d7149; }
+  button.ghost, .btn.ghost { background:#2c2b27; border:1px solid var(--line); }
+  button.ghost:hover, .btn.ghost:hover { background:#373530; }
+  button:disabled { background:#3a3733; color:#6f6b66; cursor:default; }
+  table { border-collapse:collapse; width:100%; }
+  th,td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line);
+          vertical-align:top; }
+  th { color:var(--dim); font-weight:600; }
+  tr:last-child td { border-bottom:0; }
+  a { color:#a8d8ff; }
+  code { background:#100f0e; border:1px solid var(--line); border-radius:3px;
+         padding:1px 5px; }
+  #message { min-height:1.5em; margin-top:10px; color:var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Супервизор плат</h1>
+  <p class="muted">ESP32-S3 ES3C28P · STM32F411 · два экземпляра</p>
+
+  <div class="card">
+    <div id="sup">Загрузка…</div>
+    <div class="actions" style="margin-top:10px">
+      <button onclick="restartSupervisor()">↻ Перезапустить супервизор</button>
+      <button class="ghost" onclick="refreshAll()">⟳ Обновить</button>
+      <a class="btn ghost" href="/api" target="_blank" rel="noopener">API JSON</a>
+    </div>
+    <div id="message"></div>
+  </div>
+
+  <div class="boards">
+    <div class="board" id="card-esp32">
+      <h3>ESP32-S3</h3>
+      <div class="rows" id="rows-esp32">
+        <div><span class="k">плата</span><span>…</span></div>
+      </div>
+      <div class="actions">
+        <button id="start-esp32" onclick="service('esp32','start')">▶ Запустить сервис</button>
+        <button id="stop-esp32" class="ghost" onclick="service('esp32','stop')">■ Остановить</button>
+        <button id="open-esp32" class="btn ghost" onclick="openWindow('esp32')">↗ Открыть окно</button>
+      </div>
+    </div>
+    <div class="board" id="card-stm32">
+      <h3>STM32F411</h3>
+      <div class="rows" id="rows-stm32">
+        <div><span class="k">плата</span><span>…</span></div>
+      </div>
+      <div class="actions">
+        <button id="start-stm32" onclick="service('stm32','start')">▶ Запустить сервис</button>
+        <button id="stop-stm32" class="ghost" onclick="service('stm32','stop')">■ Остановить</button>
+        <button id="open-stm32" class="btn ghost" onclick="openWindow('stm32')">↗ Открыть окно</button>
+      </div>
+    </div>
+  </div>
+
+  <h2>Платы и порты</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>Порт</th><th>Плата</th><th>Идентификация</th><th>USB by-id</th></tr></thead>
+      <tbody id="boards"><tr><td colspan="4" class="muted">проверяю…</td></tr></tbody>
+    </table>
+  </div>
+</main>
+<script>
+const SVC = {};
+function $(id) { return document.getElementById(id); }
+async function j(path, opts) {
+  const r = await fetch(path, opts || {cache:'no-store'});
+  return r.json();
+}
+function pill(text, cls) {
+  return '<span class="pill ' + (cls || '') + '">' + text + '</span>';
+}
+function rows(key, svc) {
+  const box = $('rows-' + key);
+  if (!box) return;
+  const title = key === 'esp32' ? 'ESP32' : 'STM32';
+  const sup = svc.supervisor ? pill('работает', 'ok') : pill('остановлен');
+  const web = svc.webui ? pill('работает', 'ok') : pill('остановлен');
+  const board = svc.present ? pill('найдена', 'ok') : pill('не найдена', 'warn');
+  box.innerHTML =
+    '<div><span class="k">плата</span><span>' + board +
+      (svc.device ? ' <code>' + svc.device + '</code>' : '') + '</span></div>' +
+    '<div><span class="k">supervisor</span><span>' + sup + '</span></div>' +
+    '<div><span class="k">веб-интерфейс</span><span>' + web + '</span></div>' +
+    '<div><span class="k">окно</span><span><code>' + svc.url + '</code></span></div>';
+  $('start-' + key).disabled = !svc.present || svc.running;
+  $('stop-' + key).disabled = !svc.running && !svc.supervisor && !svc.webui;
+  $('open-' + key).disabled = !svc.running;
+}
+async function refreshServices() {
+  try {
+    const s = await j('/api/services');
+    if (s && s.boards) {
+      for (const key of ['esp32', 'stm32']) {
+        SVC[key] = s.boards[key];
+        rows(key, s.boards[key]);
+      }
+    }
+  } catch (e) {
+    $('message').textContent = 'супервизор недоступен';
+  }
+}
+async function refreshStatus() {
+  try {
+    const s = await j('/api/status');
+    $('sup').innerHTML = '<b>Супервизор работает</b> · pid <code>' +
+      (s.supervisor ? s.supervisor.pid : '?') + '</code> · порт <code>' +
+      (s.supervisor ? s.supervisor.port : '?') + '</code><br><span class="muted">Проект: <code>' +
+      (s.project || '') + '</code></span>';
+  } catch (e) {}
+}
+async function loadBoards() {
+  try {
+    const b = await j('/api/boards');
+    const body = $('boards');
+    body.innerHTML = '';
+    for (const p of (b.ports || [])) {
+      const tr = document.createElement('tr');
+      const title = p.board === 'esp32' ? 'ESP32S3' :
+                    p.board === 'stm32' ? (p.legacy ? 'STM32 (legacy)' : 'STM32F411') :
+                    'неизвестно';
+      const cls = p.board === 'unknown' ? '' : 'ok';
+      tr.innerHTML = '<td><code>' + p.device + '</code></td>' +
+        '<td>' + pill(title, cls) + '</td>' +
+        '<td>' + (p.id || '—') + '</td>' +
+        '<td class="muted">' + (p.by_id || []).join('<br>') + '</td>';
+      body.appendChild(tr);
+    }
+    if (!body.children.length) body.innerHTML = '<tr><td colspan="4" class="muted">портов нет</td></tr>';
+  } catch (e) {}
+}
+async function service(board, action) {
+  $('message').textContent = (action === 'start' ? 'Запускаю ' : 'Останавливаю ') + board + '…';
+  try {
+    const r = await j('/api/services/' + board + '/' + action, {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'
+    });
+    $('message').textContent = r.ok ? 'Готово' : ('Ошибка: ' + (r.detail || '?'));
+    if (r.services) for (const key of ['esp32','stm32']) {
+      SVC[key] = r.services.boards[key]; rows(key, SVC[key]);
+    }
+    refreshServices();
+  } catch (e) {
+    $('message').textContent = 'ошибка связи с супервизором';
+  }
+}
+function openWindow(board) {
+  const svc = SVC[board];
+  if (svc && svc.url) window.open(svc.url, '_blank', 'noopener');
+}
+async function refreshAll() { await refreshStatus(); await refreshServices(); }
+async function restartSupervisor() {
+  if (!confirm('Перезапустить супервизор?')) return;
+  await fetch('/api/restart', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  setTimeout(refreshAll, 2500);
+}
+refreshAll();
+loadBoards();
+setInterval(refreshServices, 2000);
+setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>

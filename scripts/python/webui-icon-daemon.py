@@ -19,13 +19,16 @@ APP_DIR = Path.home() / ".local/share/es3c28p-assistant"
 DESKTOP = Path.home() / ".local/share/applications/es3c28p-assistant.desktop"
 LOCK = APP_DIR / ".icon-daemon.lock"
 SUP_URL = "http://127.0.0.1:8095/api/ping"
-WEB_URL = "http://127.0.0.1:8078/api/state"
+WEB_URLS = (
+    "http://127.0.0.1:8078/api/state",  # ESP32 webui
+    "http://127.0.0.1:8077/api/state",  # STM32 webui
+)
 
 STATES = {
     "on": ("voice-assistant-dark-on.svg",
-           "супервизор: работает · окно: работает"),
+           "супервизор: работает · окна плат: работают"),
     "webui-off": ("voice-assistant-dark-webui-off.svg",
-                  "супервизор: работает · окно: не запущено"),
+                  "супервизор: работает · окна плат: не запущены"),
     "supervisor-off": ("voice-assistant-dark-supervisor-off.svg",
                        "супервизор: не запущен · окно: работает"),
     "off": ("voice-assistant-dark-off.svg",
@@ -47,8 +50,15 @@ def probe(url: str) -> str:
         return "error"
 
 
+def _probe_web() -> str:
+    res = [probe(u) for u in WEB_URLS]
+    if "ok" in res:
+        return "ok"
+    return "error" if "error" in res else "down"
+
+
 def read_state() -> str:
-    sup, web = probe(SUP_URL), probe(WEB_URL)
+    sup, web = probe(SUP_URL), _probe_web()
     if sup == "ok" and web == "ok":
         return "on"
     if sup == "ok" and web == "down":

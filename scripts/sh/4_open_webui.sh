@@ -6,7 +6,6 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-STM32_PROJECT="${STM32_PROJECT:-/home/ypc/projects/31_Dsh_ili9341_stm32f411}"
 SUP_PORT="${SUP_PORT:-8095}"
 STM32_SUP_PORT="${STM32_SUP_PORT:-8096}"
 WEBUI_PORT="${WEBUI_PORT:-8078}"
@@ -71,16 +70,13 @@ if [ -n "$ESP_DEV" ]; then
     -d "{\"device\":\"$ESP_DEV\"}" >/dev/null || fail "не удалось выбрать ESP32-порт $ESP_DEV"
 fi
 
-# 4. STM32 supervisor :8096 и webui :8077 — только если STM32 подключена.
+# 4. STM32: второй экземпляр НАШЕГО супервизора :8096 + webui :8077.
+#    Управление идёт через основной супервизор :8095, старый supervisor из 31
+#    больше не используется.
 if [ -n "$STM_DEV" ]; then
-  if ! alive "$STM32_SUP_URL/api/ping"; then
-    SUP_PORT="$STM32_SUP_PORT" "$STM32_PROJECT/1_supervisor_start.sh" \
-      || fail "не удалось запустить STM32 supervisor"
-  fi
-  if ! alive "$STM32_WEBUI_URL/api/state"; then
-    STM32_SUP_URL="$STM32_SUP_URL" "$STM32_PROJECT/2_webui_start.sh" \
-      || fail "не удалось запустить STM32 webui"
-  fi
+  curl -sf --max-time 90 -X POST "$SUP_URL/api/services/stm32/start" \
+    -H 'Content-Type: application/json' -d '{}' >/dev/null \
+    || fail "не удалось запустить STM32-сервис"
   wait_url "$STM32_WEBUI_URL/api/state" || fail "STM32 webui не поднялся"
   curl -sf --max-time 5 -X POST "$STM32_WEBUI_URL/api/port" \
     -H 'Content-Type: application/json' \

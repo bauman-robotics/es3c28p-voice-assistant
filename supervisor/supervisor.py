@@ -37,25 +37,34 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent          # <проект>/supervisor
 PROJ = HERE.parent                              # корень проекта
-DATA = HERE / "data"
+BOARD = (os.environ.get("SUP_BOARD") or "esp32").strip().lower()
+INSTANCE = (os.environ.get("SUP_INSTANCE") or
+            ("stm32" if BOARD == "stm32" else "")).strip()
+DATA = HERE / "data" / INSTANCE if INSTANCE else HERE / "data"
 DEBUG = DATA / "debug"                          # дампы и бинарники для прошивки
-LOGS = HERE / "logs"
+LOGS = HERE / "logs" / INSTANCE if INSTANCE else HERE / "logs"
 AUDIT = LOGS / "audit.log"
 SUP_LOG = LOGS / "supervisor.log"
-PIDFILE = HERE / "run" / "supervisor.pid"
-
-# проект прошивки и всё, что нужно для сборки ESP-IDF
-FW_DIR = PROJ / "02_firmware"
-FW_BIN = FW_DIR / "build" / "es3c28p_voice_assistant.bin"
-FW_ELF = FW_DIR / "build" / "es3c28p_voice_assistant.elf"
-IDF_PATH = Path(os.environ.get("IDF_PATH", Path.home() / "esp" / "esp-idf"))
-IDF_TOOLS = PROJ / ".espressif"
-IDF_CACHE = PROJ / ".cache" / "component_manager"
+PIDFILE = HERE / "run" / (f"supervisor-{INSTANCE}.pid" if INSTANCE else "supervisor.pid")
 
 STM32_PROJECT = Path(os.environ.get(
     "STM32_PROJECT", "/home/ypc/projects/31_Dsh_ili9341_stm32f411"))
 STM32_SUP_PORT = int(os.environ.get("STM32_SUP_PORT", "8096"))
 STM32_WEBUI_PORT = int(os.environ.get("STM32_WEBUI_PORT", "8077"))
+
+# Профиль платы: для ESP32 доступны IDF-сборка/прошивка, для STM32 пока
+# только UART/ST-Link/окно (сборка и прошивка STM32 отключены).
+if BOARD == "stm32":
+    FW_DIR = STM32_PROJECT / "ILI9341_stm32f411_LVGL"
+    FW_BIN = FW_DIR / "build" / "LGVL_STM32F411.bin"
+    FW_ELF = FW_DIR / "build" / "LGVL_STM32F411.elf"
+else:
+    FW_DIR = PROJ / "02_firmware"
+    FW_BIN = FW_DIR / "build" / "es3c28p_voice_assistant.bin"
+    FW_ELF = FW_DIR / "build" / "es3c28p_voice_assistant.elf"
+IDF_PATH = Path(os.environ.get("IDF_PATH", Path.home() / "esp" / "esp-idf"))
+IDF_TOOLS = PROJ / ".espressif"
+IDF_CACHE = PROJ / ".cache" / "component_manager"
 
 FLASH_BASE = "0x08000000"
 FLASH_SIZE = "0x80000"                          # 512 KiB у STM32F411CE
@@ -590,6 +599,8 @@ def _firmware_env() -> dict:
 
 def build(body: dict) -> dict:
     """Собрать прошивку ESP-IDF через 02_firmware/scripts/1_build.sh."""
+    if BOARD != "esp32":
+        return {"ok": False, "detail": "сборка/прошивка STM32 в этом профиле пока отключена"}
     script = FW_DIR / "scripts" / "1_build.sh"
     if not script.is_file():
         return {"ok": False, "detail": f"нет {script}"}
@@ -614,6 +625,8 @@ def build(body: dict) -> dict:
 
 def flash(body: dict) -> dict:
     """Собрать (build=true) и прошить через 02_firmware/scripts/2_flash.sh."""
+    if BOARD != "esp32":
+        return {"ok": False, "detail": "сборка/прошивка STM32 в этом профиле пока отключена"}
     steps: list[dict] = []
     if body.get("build"):
         b = build(body)
@@ -708,6 +721,8 @@ def _run_root_script(name: str, env: dict | None = None, timeout: int = 90) -> d
 
 def webui_control(action: str, body: dict | None = None) -> dict:
     """start/stop/restart веб-интерфейса (скрипты 2_webui_start/3_webui_stop)."""
+    if BOARD != "esp32":
+        return {"ok": False, "detail": "webui_control отключён в профиле STM32"}
     body = body or {}
     port = body.get("port") or os.environ.get("WEBUI_PORT", "8078")
     env = {"WEBUI_PORT": str(port)}
@@ -810,6 +825,32 @@ def _run_stm32_script(name: str, env: dict | None = None,
     return {"ok": r.returncode == 0, "rc": r.returncode, "detail": out[-2000:]}
 
 
+def _start_own_stm32_supervisor() -> dict:
+    """Запустить второй экземпляр нашего же супервизора для STM32 (:8096)."""
+    if _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping"):
+        return {"ok": True, "detail": "уже работает"}
+    env = os.environ.copy()
+    env["SUP_BOARD"] = "stm32"
+    env["SUP_INSTANCE"] = "stm32"
+    env["SUP_PORT"] = str(STM32_SUP_PORT)
+    LOGS.mkdir(parents=True, exist_ok=True)
+    log_path = LOGS / "supervisor-stm32-start.log"
+    try:
+        with log_path.open("ab") as logf:
+            subprocess.Popen(
+                [sys.executable, str(HERE / "supervisor.py"),
+                 "--port", str(STM32_SUP_PORT)],
+                cwd=str(PROJ), env=env, stdin=subprocess.DEVNULL,
+                stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
+    for _ in range(75):
+        if _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping"):
+            return {"ok": True, "detail": "запущен"}
+        time.sleep(0.2)
+    return {"ok": False, "detail": f"не дождались :{STM32_SUP_PORT}; лог {log_path}"}
+
+
 def board_service_control(board: str, action: str) -> dict:
     if board not in ("esp32", "stm32") or action not in ("start", "stop", "restart"):
         return {"ok": False, "detail": f"неизвестное действие: {board}/{action}"}
@@ -837,11 +878,10 @@ def board_service_control(board: str, action: str) -> dict:
         return {**r, "board": "esp32", "action": action,
                 "services": board_services_status()}
 
-    # STM32: отдельный supervisor :8096 и webui :8077 (второй экземпляр).
+    # STM32: второй экземпляр нашего супервизора :8096 + webui :8077.
     if action == "start":
         if not _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping"):
-            r = _run_stm32_script("1_supervisor_start.sh",
-                                  {"SUP_PORT": STM32_SUP_PORT})
+            r = _start_own_stm32_supervisor()
             if not r.get("ok"):
                 log_event("service/stm32/start", False, str(r)[-500:])
                 return {"ok": False, "detail": "STM32 supervisor: " + str(r.get("detail")),
@@ -865,8 +905,14 @@ def board_service_control(board: str, action: str) -> dict:
         ok = True
     else:
         r1 = _run_stm32_script("3_webui_stop.sh")
-        r2 = _run_stm32_script("0_supervisor_stop.sh", {"SUP_PORT": STM32_SUP_PORT})
-        ok = bool(r1.get("ok")) and bool(r2.get("ok"))
+        r2ok = True
+        if _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping"):
+            try:
+                _http_json(f"http://127.0.0.1:{STM32_SUP_PORT}/api/shutdown",
+                           "POST", {}, timeout=3)
+            except Exception:                       # noqa: BLE001
+                r2ok = False
+        ok = bool(r1.get("ok")) and r2ok
         for _ in range(30):
             st = board_services_status()["boards"]["stm32"]
             if not st["supervisor"] and not st["webui"]:
@@ -884,6 +930,8 @@ def restart_supervisor() -> dict:
     новый процесс наследует доступ к /dev (его запускает уже работающий
     супервизор, а не песочница агента).
     """
+    if BOARD != "esp32":
+        return {"ok": False, "detail": "перезапуск STM32-супервизора отключён"}
     script = PROJ / "1_supervisor_start.sh"
     if not script.is_file():
         return {"ok": False, "detail": f"нет {script}"}
@@ -917,11 +965,13 @@ def status() -> dict:
                        "uptime_s": round(time.time() - START_TS, 1),
                        "pidfile": str(PIDFILE)},
         "project": str(PROJ),
+        "board": BOARD,
         "firmware_project": str(FW_DIR),
         "data": str(DATA),
         "audit": str(AUDIT),
-        "stlink": {"ok": False, "found": False, "info": {},
-                   "detail": "ESP32-проект: ST-Link не используется"},
+        "stlink": (probe() if BOARD == "stm32" else
+                   {"ok": False, "found": False, "info": {},
+                    "detail": "ESP32-проект: ST-Link не используется"}),
         "ports": _ports(),
         "build": b,
         "toolchain": {"idf_path": str(IDF_PATH),

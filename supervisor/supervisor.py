@@ -68,6 +68,7 @@ DEV_RE = re.compile(r"/dev/(?:ttyUSB|ttyACM)\d+")
 
 STLINK_LOCK = threading.Lock()                   # один st-flash за раз
 UART_LOCK = threading.Lock()
+_IDENTIFY_LOCK = threading.Lock()
 UART_SUSPENDED = threading.Event()               # идёт прошивка/сброс: порт не трогать
 PROBE_TTL = 5.0
 _probe_cache: tuple[float, dict] = (0.0, {})
@@ -551,20 +552,25 @@ def _byid_board(p: dict) -> str:
 
 def identify_boards() -> dict:
     out = []
-    for p in _ports():
-        r = identify_port({"port": p["device"]})
-        board = r.get("board", "unknown") if r.get("ok") else "unknown"
-        legacy = bool(r.get("legacy")) if r.get("ok") else False
-        ident = r.get("id", "") if r.get("ok") else ""
-        error = r.get("detail", "") if not r.get("ok") else ""
-        byb = _byid_board(p)
-        # Если ответ платы потерялся из-за второго читателя/потока, USB by-id
-        # всё равно надёжно подскажет класс устройства. Явный BOARD: важнее.
-        if not ident and byb != "unknown":
-            board, ident = byb, f"by-id:{byb}"
-            legacy = (byb == "stm32")
-        out.append({**p, "board": board, "legacy": legacy,
-                    "id": ident, "error": error})
+    with _IDENTIFY_LOCK:
+        for p in _ports():
+            r = identify_port({"port": p["device"]})
+            board = r.get("board", "unknown") if r.get("ok") else "unknown"
+            legacy = bool(r.get("legacy")) if r.get("ok") else False
+            ident = r.get("id", "") if r.get("ok") else ""
+            error = r.get("detail", "") if not r.get("ok") else ""
+            byb = _byid_board(p)
+            # USB by-id — аппаратный признак класса платы. Он надёжнее
+            # текстового опроса, если два читателя делят поток или плата
+            # занята: команда ещё и не должна путать ESP32/STM32.
+            if byb != "unknown":
+                board = byb
+                if not ident:
+                    ident = f"by-id:{byb}"
+                legacy = (byb == "stm32" and
+                          ident in ("stm32-legacy", "by-id:stm32"))
+            out.append({**p, "board": board, "legacy": legacy,
+                        "id": ident, "error": error})
     return {"ok": True, "ports": out}
 
 

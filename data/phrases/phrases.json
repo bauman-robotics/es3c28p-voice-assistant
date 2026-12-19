@@ -1,0 +1,7 @@
+[
+  {"id": "hello", "label": "Приветствие", "file": "01_hello.wav"},
+  {"id": "ready", "label": "Готово", "file": "02_ready.wav"},
+  {"id": "listening", "label": "Слушаю", "file": "03_listening.wav"},
+  {"id": "thanks", "label": "Спасибо", "file": "04_thanks.wav"},
+  {"id": "error", "label": "Ошибка", "file": "05_error.wav"}
+]

@@ -30,9 +30,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import re
 import shutil
+import struct
 import time
+import wave
 import asyncio
 import sys
 from pathlib import Path
@@ -55,6 +58,9 @@ PHOTOS.mkdir(parents=True, exist_ok=True)
 CAMERA = PROJ / "data" / "camera"
 MIC_DIR = PROJ / "data" / "mic"
 ASSISTANT_MODEL = PROJ / "data" / "models" / "vosk-model-small-ru-0.22"
+PHRASES_DIR = PROJ / "data" / "phrases"
+PHRASES_JSON = PHRASES_DIR / "phrases.json"
+SPEAKER_LOCK = asyncio.Lock()
 _MIC_LINE = re.compile(r"^M((?:[0-9A-Fa-f]{4})+)$")
 
 # Частота дискретизации микрофона: не 16000, а измеренная. Делитель I2S
@@ -239,6 +245,11 @@ class MicLevelBody(BaseModel):
 class AudioBody(BaseModel):
     rate: int | None = None
     notch: bool | None = None
+    volume: int | None = None
+
+
+class SpeakerPlayBody(BaseModel):
+    id: str
 
 
 class CfgBody(BaseModel):
@@ -531,13 +542,14 @@ async def api_mic_level(body: MicLevelBody) -> dict:
 
 async def _audio_params(port: str) -> dict:
     text = await mic_send(port, "CMD:audioparams", "[AUDIO]", timeout=4.0)
-    m = re.search(r"rate=(\d+)\s+notch=([01])", text)
+    m = re.search(r"rate=(\d+)\s+notch=([01])(?:\s+vol=(\d+))?", text)
     if not m:
         return {"ok": False, "detail": "плата не ответила на CMD:audioparams",
                 "text": text[-200:]}
     rate = int(m.group(1))
+    vol = int(m.group(3)) if m.group(3) is not None else 70
     return {"ok": True, "rate": rate, "notch": bool(int(m.group(2))),
-            "notch_possible": rate > 16000}
+            "volume": vol, "notch_possible": rate > 16000}
 
 
 @app.get("/api/audio/settings")
@@ -558,7 +570,118 @@ async def api_audio_set(body: AudioBody) -> dict:
         await mic_send(port, f"CMD:audiorate {int(body.rate)}", "[AUDIO]", timeout=5.0)
     if body.notch is not None:
         await mic_send(port, f"CMD:audionotch {1 if body.notch else 0}", "[AUDIO]", timeout=5.0)
+    if body.volume is not None:
+        await mic_send(port, f"CMD:audiovol {int(body.volume)}", "[AUDIO]", timeout=5.0)
     return await _audio_params(port)
+
+
+# --------------------------------------------------------------------------- #
+# спикер: фразы TTS и бинарный протокол AUDIO_BEGIN/DATA/END
+# --------------------------------------------------------------------------- #
+def _audio_frame(payload: bytes) -> bytes:
+    return b"\x00" + cobs_encode(payload) + b"\x00"
+
+
+def _read_phrases() -> list[dict]:
+    if not PHRASES_JSON.is_file():
+        return []
+    try:
+        data = json.loads(PHRASES_JSON.read_text(encoding="utf-8"))
+        return [x for x in data if isinstance(x, dict) and x.get("id") and x.get("file")]
+    except Exception:
+        return []
+
+
+async def _send_audio(port: str, pcm: bytes, rate: int) -> None:
+    """Отправить PCM s16le mono на плату кадрами COBS.
+
+    Формат: 0x07 AUDIO_BEGIN (u32 rate, u16 ch, u16 bits),
+    0x08 AUDIO_DATA (s16le), 0x09 AUDIO_END.
+    """
+    # USB Serial/JTAG имеет небольшой RX-буфер. Если залить весь файл
+    # сразу, прошивка не успевает его разбирать, нули-разделители теряются
+    # и PCM воспринимается как текст. Поэтому отправляем по кадру и
+    # выдерживаем реальное время звучания (как I2S DMA).
+    begin = _audio_frame(bytes([0x07]) + struct.pack("<IHH", int(rate), 1, 16))
+    r = await sup("POST", "/api/uart/write",
+                  {"port": port, "baud": BAUD, "hex": begin.hex()}, timeout=30)
+    if not r.get("ok", False):
+        raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
+    for i in range(0, len(pcm), 1024):
+        chunk = pcm[i:i + 1024]
+        frame = _audio_frame(bytes([0x08]) + chunk)
+        r = await sup("POST", "/api/uart/write",
+                      {"port": port, "baud": BAUD, "hex": frame.hex()}, timeout=30)
+        if not r.get("ok", False):
+            raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
+        # 1024 байта = 512 отсчётов; ждём их реального проигрывания.
+        await asyncio.sleep((len(chunk) / 2.0) / rate)
+    end = _audio_frame(bytes([0x09]))
+    r = await sup("POST", "/api/uart/write",
+                  {"port": port, "baud": BAUD, "hex": end.hex()}, timeout=30)
+    if not r.get("ok", False):
+        raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
+
+
+@app.get("/api/speaker/phrases")
+async def api_speaker_phrases() -> dict:
+    out = []
+    for item in _read_phrases():
+        p = PHRASES_DIR / Path(str(item["file"])).name
+        if p.is_file():
+            out.append({"id": str(item["id"]), "label": str(item.get("label") or item["id"]),
+                        "file": p.name, "bytes": p.stat().st_size})
+    return {"ok": True, "phrases": out}
+
+
+@app.post("/api/speaker/play")
+async def api_speaker_play(body: SpeakerPlayBody) -> dict:
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта")
+    async with SPEAKER_LOCK:
+        return await _speaker_play_locked(port, body.id)
+
+
+async def _speaker_play_locked(port: str, phrase_id: str) -> dict:
+    item = next((x for x in _read_phrases() if str(x.get("id")) == phrase_id), None)
+    if not item:
+        raise HTTPException(404, "фраза не найдена")
+    p = PHRASES_DIR / Path(str(item["file"])).name
+    if not p.is_file():
+        raise HTTPException(404, "нет файла фразы")
+    params = await _audio_params(port)
+    if not params.get("ok"):
+        return params
+    board_rate = int(params["rate"])
+    with wave.open(str(p), "rb") as w:
+        if w.getsampwidth() != 2:
+            raise HTTPException(400, "фраза должна быть 16-битным WAV")
+        src_rate = w.getframerate()
+        ch = w.getnchannels()
+        raw = w.readframes(w.getnframes())
+    import numpy as np
+    x = np.frombuffer(raw, dtype="<i2")
+    if ch > 1:
+        x = x.reshape(-1, ch).mean(axis=1).astype(np.int16)
+    if src_rate != board_rate:
+        from assistant import resample
+        x = resample(x, src_rate, board_rate)
+    pcm = x.astype("<i2").tobytes()
+    await _send_audio(port, pcm, board_rate)
+    return {"ok": True, "id": phrase_id, "rate": board_rate,
+            "samples": len(x), "sec": round(len(x) / board_rate, 2)}
+
+
+@app.post("/api/speaker/stop")
+async def api_speaker_stop() -> dict:
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта")
+    r = await sup("POST", "/api/uart/write",
+                  {"port": port, "baud": BAUD, "hex": _audio_frame(bytes([0x0A])).hex()},
+                  timeout=30)
+    return {"ok": r.get("ok", False), "detail": r.get("detail")}
 
 
 @app.post("/api/mic/record")
@@ -1059,6 +1182,7 @@ COMMANDS: list[tuple[str, str]] = [
     ("audioviz N", "вариант 0 осц, 1 спектр, 2 зеркальный, 3 оба, 4 без"),
     ("audioperiod N", "период кадров визуализации, мс"),
     ("audiotime", "статистика кадров визуализации"),
+    ("audiovol 0..100", "громкость спикера"),
     ("asr", "экран ассистента"),
     ("micrun", "включить приём с микрофона"),
     ("micstop", "выключить приём"),
@@ -1075,6 +1199,10 @@ BINARY_OPS: list[tuple[str, str]] = [
     ("0x04 IMG_END", "картинка целиком"),
     ("0x05 TEXT", "utf-8 текст в окно хоста"),
     ("0x06 CMD", "utf-8 команда без префикса CMD:"),
+    ("0x07 AUDIO_BEGIN", "u32 rate, u16 channels, u16 bits — начало PCM"),
+    ("0x08 AUDIO_DATA", "PCM s16le mono (кадры до ~1 КБ)"),
+    ("0x09 AUDIO_END", "конец фразы"),
+    ("0x0A AUDIO_STOP", "остановить воспроизведение"),
 ]
 
 

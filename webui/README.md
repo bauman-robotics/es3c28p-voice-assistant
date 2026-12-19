@@ -76,6 +76,10 @@ python3 -m venv .venv
 | POST | `/api/build` | сборка прошивки |
 | POST | `/api/flash` | сборка + прошивка + сброс |
 | POST | `/api/reset` | сброс ESP32 (`/api/esp/reset`) |
+| GET | `/api/speaker/phrases` | список TTS-фраз |
+| POST | `/api/speaker/play` | `{id}` — проиграть фразу на плате |
+| POST | `/api/speaker/stop` | остановить воспроизведение |
+| GET/POST | `/api/audio/settings` | rate/notch/volume на лету |
 | POST | `/api/snapshot` | снимок с камеры |
 
 ## Ограничения

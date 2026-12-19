@@ -223,3 +223,18 @@
   `/api/audio/settings`.
 - Проверено: 24k/notch1 → 16k/notch0 → 24k/notch0 → 24k/notch1,
   поток после смены частоты продолжает идти.
+
+### 2026-12-19 — спикер: TTS-фразы, протокол и громкость
+- Добавлен бинарный протокол AUDIO: `0x07 AUDIO_BEGIN` (rate/channels/bits),
+  `0x08 AUDIO_DATA` (PCM s16le mono), `0x09 AUDIO_END`, `0x0A AUDIO_STOP`.
+- `audio.c`: вывод через ES8311, включение PA, таймер выключения PA после
+  паузы, громкость 0..100 (`CMD:audiovol`), сохранение volume в params.
+- В GUI добавлена вкладка «Спикер»: кнопки фраз, ползунок и числовое поле
+  громкости, «Стоп»; данные отправляются кадрами COBS с реальным темпом,
+  чтобы не переполнять RX USB Serial/JTAG.
+- Сгенерированы 5 русских TTS-фраз (Yandex SpeechKit, 16 кГц):
+  `data/phrases/01_hello.wav` … `05_error.wav` и `phrases.json`; хост
+  ресемплит их под текущую частоту I2S.
+- Проверено: `/api/speaker/phrases` возвращает 5 фраз, `/api/speaker/play`
+  отправляет фразу, плата остаётся на связи; `/api/audio/settings` управляет
+  rate/notch/volume.

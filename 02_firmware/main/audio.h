@@ -31,8 +31,12 @@ int audio_get_level(void);
 /* Буфер последних отсчётов для будущей визуализации. */
 size_t audio_get_waveform(int16_t *out, size_t n);
 
-/* Выход на динамик (пока для будущего TTS/подсказок). */
+/* Выход на динамик (TTS-фразы, подсказки). */
 void audio_set_volume(int volume);
+int audio_get_volume(void);
 int audio_write(const int16_t *samples, size_t count);
+bool audio_play_begin(int rate);
+void audio_play_end(void);
+void audio_play_stop(void);
 
 #endif

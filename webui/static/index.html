@@ -59,6 +59,8 @@
   textarea:focus{outline:2px solid #4d7a1c;border-color:var(--green)}
   input[type=text],input[type=number],select{background:var(--panel);border:1px solid var(--line);
        border-radius:3px;padding:7px 9px;font:13px "Noto Sans";color:var(--fg);min-width:0}
+  input[type=range]{width:180px;accent-color:var(--green);vertical-align:middle}
+  input[type=number]{width:78px}
   input[type=text]:focus,select:focus{outline:2px solid #4d7a1c;border-color:var(--green)}
   #cmd{flex:1}
   #log,#buildlog{background:#100f0e;color:#c8c4bc;border-radius:3px;padding:9px 11px;
@@ -137,6 +139,7 @@
   <button class="tab" data-tab="img">Картинка</button>
   <button class="tab" data-tab="cfg">Конфиг</button>
   <button class="tab" data-tab="mic">Звук</button>
+  <button class="tab" data-tab="spk">Спикер</button>
   <button class="tab" data-tab="asr">Ассистент</button>
   <button class="tab" data-tab="cam">Снимок</button>
 </div>
@@ -378,6 +381,44 @@
     </div>
   </section>
 
+  <!-- Спикер -->
+  <section id="tab-spk" class="hidden">
+    <div class="grid">
+      <div class="card">
+        <h2>Спикер ES8311</h2>
+        <p class="muted">TTS-фразы отправляются на плату по двоичному протоколу
+          COBS: AUDIO_BEGIN → AUDIO_DATA → AUDIO_END. Частота подстраивается
+          под текущий I2S платы.</p>
+
+        <div class="row" style="margin-top:12px">
+          <label>Громкость
+            <input type="range" id="spk-vol-range" min="0" max="100" step="1"
+                   value="70" oninput="spkVolInput(this.value)">
+            <input type="number" id="spk-vol-num" min="0" max="100" step="1"
+                   value="70" oninput="spkVolInput(this.value)">
+            <span class="muted" id="spk-vol-state">70 %</span>
+          </label>
+        </div>
+
+        <div id="spk-phrases" class="row" style="margin-top:14px"></div>
+        <div class="row" style="margin-top:8px">
+          <button class="ghost" id="spk-stop" onclick="spkStop()">Стоп</button>
+          <span class="muted" id="spk-status"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Команды протокола</h2>
+        <p class="muted"><code>CMD:audiovol 0..100</code> — громкость спикера.</p>
+        <p><code>0x07 AUDIO_BEGIN</code>: <code>u32 rate</code>, <code>u16 channels=1</code>,
+           <code>u16 bits=16</code>.</p>
+        <p><code>0x08 AUDIO_DATA</code>: PCM s16le mono; <code>0x09 AUDIO_END</code>;
+           <code>0x0A AUDIO_STOP</code>.</p>
+        <p class="muted">Фразы лежат в <code>data/phrases/</code>; кнопки строятся
+          из <code>phrases.json</code>.</p>
+      </div>
+    </div>
+  </section>
+
   <!-- Снимок -->
   <section id="tab-asr" class="hidden">
     <div class="grid">
@@ -504,6 +545,7 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   });
   if (t.dataset.tab === 'img') loadImages();
   if (t.dataset.tab === 'mic') { micRefresh(); audioRefresh(); }
+  if (t.dataset.tab === 'spk') { spkLoadPhrases(); spkLoadSettings(); }
   if (t.dataset.tab === 'cam') loadState();
   if (t.dataset.tab === 'ref') loadCommands();
   if (t.dataset.tab === 'readme') loadReadme();
@@ -1200,6 +1242,79 @@ async function setAudioNotch(on) {
       const st = document.getElementById('audio-state');
       if (st) st.textContent = 'ошибка: ' + (r.detail || '?');
     }
+  } catch (e) {}
+}
+
+let spkVolTimer = null;
+
+function spkSetVolUi(v) {
+  v = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+  const rng = document.getElementById('spk-vol-range');
+  const num = document.getElementById('spk-vol-num');
+  const st = document.getElementById('spk-vol-state');
+  if (rng) rng.value = v;
+  if (num) num.value = v;
+  if (st) st.textContent = v + ' %';
+  return v;
+}
+
+function spkVolInput(v) {
+  v = spkSetVolUi(v);
+  spkVolume = v;
+  clearTimeout(spkVolTimer);
+  spkVolTimer = setTimeout(() => spkSetVolume(v), 150);
+}
+
+let spkVolume = 70;
+
+async function spkLoadSettings() {
+  try {
+    const r = await api('/api/audio/settings', null, 'GET');
+    if (r.ok) { spkVolume = r.volume ?? 70; spkSetVolUi(spkVolume); }
+  } catch (e) {}
+}
+
+async function spkSetVolume(v) {
+  try {
+    const r = await api('/api/audio/settings', {volume: v});
+    if (r.ok) { spkVolume = r.volume; spkSetVolUi(spkVolume); }
+    else {
+      const st = document.getElementById('spk-vol-state');
+      if (st) st.textContent = 'ошибка: ' + (r.detail || '?');
+    }
+  } catch (e) {}
+}
+
+async function spkLoadPhrases() {
+  const box = document.getElementById('spk-phrases');
+  if (!box) return;
+  try {
+    const r = await api('/api/speaker/phrases', null, 'GET');
+    const ps = r.phrases || [];
+    box.innerHTML = ps.map(p =>
+      `<button class="ghost" onclick="spkPlay('${p.id.replace(/'/g, "\\'")}')">${p.label}</button>`
+    ).join('') || '<span class="muted">фразы не найдены</span>';
+  } catch (e) {
+    box.innerHTML = '<span class="muted">ошибка загрузки фраз</span>';
+  }
+}
+
+async function spkPlay(id) {
+  const st = document.getElementById('spk-status');
+  if (st) st.textContent = 'отправляю…';
+  try {
+    const r = await api('/api/speaker/play', {id});
+    if (st) st.textContent = r.ok ? ('играет: ' + id + ' (' + r.sec + ' с)') : ('ошибка: ' + (r.detail || '?'));
+  } catch (e) {
+    if (st) st.textContent = 'ошибка связи';
+  }
+}
+
+async function spkStop() {
+  const st = document.getElementById('spk-status');
+  try {
+    const r = await api('/api/speaker/stop', {});
+    if (st) st.textContent = r.ok ? 'остановлено' : ('ошибка: ' + (r.detail || '?'));
   } catch (e) {}
 }
 

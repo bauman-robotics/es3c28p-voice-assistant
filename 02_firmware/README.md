@@ -58,7 +58,13 @@ Managed-компоненты (не в git): `lvgl 9.2.0`, `esp_lcd_ili9341 1.2.0
   команды `audioviz`, `audioperiod`, `audiotime`;
 - буфер картинки RGB565 в PSRAM через LVGL canvas;
 - микрофон ES8311, `micrun/micstop/micgain/micstream/micseq/mic`;
-- COBS PING/CMD/TEXT/IMG_BEGIN/IMG_DATA/IMG_END.
+- COBS PING/CMD/TEXT/IMG_BEGIN/IMG_DATA/IMG_END;
+- спикер: `audiovol 0..100`, бинарные кадры
+  `0x07 AUDIO_BEGIN` (u32 rate, u16 channels, u16 bits),
+  `0x08 AUDIO_DATA` (PCM s16le mono), `0x09 AUDIO_END`, `0x0A AUDIO_STOP`;
+  выход через ES8311, PA_EN; громкость и playback сохраняются до перезагрузки;
+- TTS-фразы: `data/phrases/*.wav` + `phrases.json` (16 кГц; хост ресемплит
+  под текущую частоту I2S).
 
 Проверено на живой плате: прошивка загружается, `CMD:micseq` и `CMD:mic`
 отвечают, поток идёт (≈49 792 отсчёта за 2.97 с = 16 740 Гц), GUI видит

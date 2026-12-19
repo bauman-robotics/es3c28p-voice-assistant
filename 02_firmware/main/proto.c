@@ -139,6 +139,43 @@ static void bin_dispatch(const uint8_t *p, int n)
         ui_text_append(buf);
         break;
     }
+    case 0x07: { /* AUDIO_BEGIN: u32 rate, u16 channels, u16 bits */ 
+        if (n >= 9) {
+            uint32_t rate = (uint32_t)p[1] | ((uint32_t)p[2] << 8) |
+                            ((uint32_t)p[3] << 16) | ((uint32_t)p[4] << 24);
+            int ch = p[5] | (p[6] << 8);
+            int bits = p[7] | (p[8] << 8);
+            if (ch == 1 && bits == 16 && audio_play_begin((int)rate)) {
+                bin_reply(0x07, 0, NULL, 0);
+            } else {
+                bin_reply(0x07, 2, NULL, 0);
+            }
+        } else {
+            bin_reply(0x07, 2, NULL, 0);
+        }
+        break;
+    }
+    case 0x08: { /* AUDIO_DATA: s16le mono */
+        int count = (n - 1) / 2;
+        if (count > 543) count = 543;
+        if (count > 0) {
+            int16_t pcm[544];
+            for (int i = 0; i < count; i++) {
+                uint16_t u = (uint16_t)p[1 + 2 * i] | ((uint16_t)p[2 + 2 * i] << 8);
+                pcm[i] = (int16_t)u;
+            }
+            audio_write(pcm, (size_t)count);
+        }
+        break;
+    }
+    case 0x09: /* AUDIO_END */
+        audio_play_end();
+        bin_reply(0x09, 0, NULL, 0);
+        break;
+    case 0x0A: /* AUDIO_STOP */
+        audio_play_stop();
+        bin_reply(0x0A, 0, NULL, 0);
+        break;
     case 0x06: { /* CMD */
         char buf[192];
         int len = n - 1;
@@ -330,6 +367,22 @@ static void handle_cmd(const char *cmd)
         } else {
             proto_send_line("[AUDIO] notch доступен только на 24 кГц");
         }
+        return;
+    }
+    if (strncmp(cmd, "audiovol", 8) == 0) {
+        const char *arg = cmd + 8;
+        while (*arg == ' ') arg++;
+        if (!*arg) {
+            audio_report_params();
+            return;
+        }
+        int volume = atoi(arg);
+        if (volume < 0 || volume > 100) {
+            proto_send_line("[AUDIO] volume: нужно 0..100");
+            return;
+        }
+        audio_set_volume(volume);
+        audio_report_params();
         return;
     }
     if (strncmp(cmd, "audioviz", 8) == 0) {

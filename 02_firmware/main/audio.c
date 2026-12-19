@@ -8,6 +8,7 @@
 #include "esp_codec_dev_defaults.h"
 #include "esp_codec_dev_vol.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -35,6 +36,9 @@ static volatile int s_gain_shift = 5;     /* x32, как в STM32-протоко
 static volatile int s_in_rate = AUDIO_IN_RATE;
 static double s_stream_step = (double)AUDIO_IN_RATE / STREAM_RATE;
 static volatile bool s_notch_enable = (MIC_NOTCH_8K != 0);
+static int s_volume = 70;
+static esp_timer_handle_t s_pa_timer;
+static volatile bool s_play_active;
 
 static volatile uint32_t s_ht;
 static volatile uint32_t s_tc;
@@ -225,16 +229,35 @@ static void mic_task(void *arg)
     }
 }
 
+static void pa_off_cb(void *arg)
+{
+    (void)arg;
+    if (!s_play_active) {
+        board_pa_set(false);
+    }
+}
+
 void audio_init(void)
 {
     board_pa_set(false);
     s_in_rate = AUDIO_IN_RATE;
     s_stream_step = (double)AUDIO_IN_RATE / STREAM_RATE;
     s_notch_enable = (MIC_NOTCH_8K != 0);
+    s_volume = 70;
+    s_play_active = false;
     s_codec_lock = xSemaphoreCreateMutex();
     if (!s_codec_lock) {
         ESP_LOGE(TAG, "нет мьютекса кодека");
         return;
+    }
+    const esp_timer_create_args_t pa_args = {
+        .callback = pa_off_cb,
+        .arg = NULL,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "pa_off",
+    };
+    if (esp_timer_create(&pa_args, &s_pa_timer) != ESP_OK) {
+        s_pa_timer = NULL;
     }
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
@@ -338,7 +361,7 @@ void audio_init(void)
         return;
     }
     esp_codec_dev_set_in_gain(s_codec, (float)MIC_HW_GAIN_DB);
-    esp_codec_dev_set_out_vol(s_codec, 70);
+    esp_codec_dev_set_out_vol(s_codec, s_volume);
 
     /* esp_codec_dev_open() уже включает оба I2S-канала (TX и RX),
      * повторный i2s_channel_enable() возвращает ESP_ERR_INVALID_STATE. */
@@ -427,6 +450,7 @@ bool audio_set_input_rate(int rate)
     if (rate == s_in_rate) {
         return true;
     }
+    audio_play_stop();
     xSemaphoreTake(s_codec_lock, portMAX_DELAY);
     int old_rate = s_in_rate;
     esp_codec_dev_close(s_codec);
@@ -444,13 +468,13 @@ bool audio_set_input_rate(int rate)
         fs.sample_rate = old_rate;
         if (esp_codec_dev_open(s_codec, &fs) == ESP_CODEC_DEV_OK) {
             esp_codec_dev_set_in_gain(s_codec, (float)MIC_HW_GAIN_DB);
-            esp_codec_dev_set_out_vol(s_codec, 70);
+            esp_codec_dev_set_out_vol(s_codec, s_volume);
         }
         xSemaphoreGive(s_codec_lock);
         return false;
     }
     esp_codec_dev_set_in_gain(s_codec, (float)MIC_HW_GAIN_DB);
-    esp_codec_dev_set_out_vol(s_codec, 70);
+    esp_codec_dev_set_out_vol(s_codec, s_volume);
     s_in_rate = rate;
     s_stream_step = (double)rate / STREAM_RATE;
     if (rate <= 16000) {
@@ -482,7 +506,8 @@ bool audio_set_notch(bool on)
 void audio_report_params(void)
 {
     char b[80];
-    snprintf(b, sizeof(b), "[AUDIO] rate=%d notch=%d", s_in_rate, s_notch_enable ? 1 : 0);
+    snprintf(b, sizeof(b), "[AUDIO] rate=%d notch=%d vol=%d", s_in_rate,
+             s_notch_enable ? 1 : 0, s_volume);
     proto_send_line(b);
 }
 
@@ -563,9 +588,46 @@ size_t audio_get_waveform(int16_t *out, size_t n)
 
 void audio_set_volume(int volume)
 {
-    if (s_codec) {
-        esp_codec_dev_set_out_vol(s_codec, volume);
+    if (volume < 0) volume = 0;
+    if (volume > 100) volume = 100;
+    s_volume = volume;
+    if (!s_codec || !s_codec_lock) {
+        return;
     }
+    xSemaphoreTake(s_codec_lock, portMAX_DELAY);
+    if (s_codec) {
+        esp_codec_dev_set_out_vol(s_codec, s_volume);
+    }
+    xSemaphoreGive(s_codec_lock);
+}
+
+int audio_get_volume(void)
+{
+    return s_volume;
+}
+
+bool audio_play_begin(int rate)
+{
+    if (rate != s_in_rate) {
+        return false;
+    }
+    audio_play_stop();
+    s_play_active = true;
+    return true;
+}
+
+void audio_play_end(void)
+{
+    s_play_active = false;
+}
+
+void audio_play_stop(void)
+{
+    s_play_active = false;
+    if (s_pa_timer) {
+        esp_timer_stop(s_pa_timer);
+    }
+    board_pa_set(false);
 }
 
 int audio_write(const int16_t *samples, size_t count)
@@ -573,7 +635,16 @@ int audio_write(const int16_t *samples, size_t count)
     if (!s_codec || !samples || count == 0) {
         return -1;
     }
+    if (!s_codec_lock) {
+        return -1;
+    }
+    xSemaphoreTake(s_codec_lock, portMAX_DELAY);
     board_pa_set(true);
     int ret = esp_codec_dev_write(s_codec, (void *)samples, (int)(count * sizeof(int16_t)));
+    if (s_pa_timer) {
+        esp_timer_stop(s_pa_timer);
+        esp_timer_start_once(s_pa_timer, 400 * 1000);
+    }
+    xSemaphoreGive(s_codec_lock);
     return ret == ESP_CODEC_DEV_OK ? (int)count : -1;
 }

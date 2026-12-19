@@ -1456,13 +1456,14 @@ async def api_config_set(body: CfgBody) -> dict:
 
 @app.post("/api/build")
 async def api_build() -> dict:
-    return await sup("POST", "/api/build", {}, timeout=600)
+    return await sup("POST", "/api/build", {"board": "esp32"}, timeout=600)
 
 
 @app.post("/api/flash")
 async def api_flash() -> dict:
     return await sup("POST", "/api/flash",
-                     {"build": True, "verify": True, "reset": True}, timeout=600)
+                     {"build": True, "verify": True, "reset": True,
+                      "board": "esp32"}, timeout=600)
 
 
 @app.post("/api/reset")

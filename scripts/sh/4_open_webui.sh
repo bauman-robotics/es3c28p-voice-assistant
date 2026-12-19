@@ -7,11 +7,9 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 SUP_PORT="${SUP_PORT:-8095}"
-STM32_SUP_PORT="${STM32_SUP_PORT:-8096}"
 WEBUI_PORT="${WEBUI_PORT:-8078}"
 STM32_WEBUI_PORT="${STM32_WEBUI_PORT:-8077}"
 SUP_URL="http://127.0.0.1:$SUP_PORT"
-STM32_SUP_URL="http://127.0.0.1:$STM32_SUP_PORT"
 WEBUI_URL="http://127.0.0.1:$WEBUI_PORT"
 STM32_WEBUI_URL="http://127.0.0.1:$STM32_WEBUI_PORT"
 PY="$ROOT/.venv/bin/python"
@@ -70,9 +68,8 @@ if [ -n "$ESP_DEV" ]; then
     -d "{\"device\":\"$ESP_DEV\"}" >/dev/null || fail "не удалось выбрать ESP32-порт $ESP_DEV"
 fi
 
-# 4. STM32: второй экземпляр НАШЕГО супервизора :8096 + webui :8077.
-#    Управление идёт через основной супервизор :8095, старый supervisor из 31
-#    больше не используется.
+# 4. STM32: webui :8077, который смотрит в тот же наш супервизор :8095.
+#    Отдельного supervisor :8096 больше нет.
 if [ -n "$STM_DEV" ]; then
   curl -sf --max-time 90 -X POST "$SUP_URL/api/services/stm32/start" \
     -H 'Content-Type: application/json' -d '{}' >/dev/null \
@@ -99,5 +96,5 @@ fi
 
 echo "супервизор: $SUP_URL/"
 if [ -n "$ESP_DEV" ]; then echo "ESP32:      $WEBUI_URL/  порт $ESP_DEV"; fi
-if [ -n "$STM_DEV" ]; then echo "STM32:      $STM32_WEBUI_URL/  порт $STM_DEV  supervisor $STM32_SUP_URL"; fi
+if [ -n "$STM_DEV" ]; then echo "STM32:      $STM32_WEBUI_URL/  порт $STM_DEV  supervisor $SUP_URL"; fi
 if [ -z "$ESP_DEV" ] && [ -z "$STM_DEV" ]; then echo "платы не найдены: открыто только окно супервизора"; fi

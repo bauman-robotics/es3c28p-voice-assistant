@@ -49,7 +49,6 @@ PIDFILE = HERE / "run" / (f"supervisor-{INSTANCE}.pid" if INSTANCE else "supervi
 
 STM32_PROJECT = Path(os.environ.get(
     "STM32_PROJECT", "/home/ypc/projects/31_Dsh_ili9341_stm32f411"))
-STM32_SUP_PORT = int(os.environ.get("STM32_SUP_PORT", "8096"))
 STM32_WEBUI_PORT = int(os.environ.get("STM32_WEBUI_PORT", "8077"))
 
 # Профиль платы: для ESP32 доступны IDF-сборка/прошивка, для STM32 пока
@@ -599,8 +598,8 @@ def _firmware_env() -> dict:
 
 def build(body: dict) -> dict:
     """Собрать прошивку ESP-IDF через 02_firmware/scripts/1_build.sh."""
-    if BOARD != "esp32":
-        return {"ok": False, "detail": "сборка/прошивка STM32 в этом профиле пока отключена"}
+    if str(body.get("board") or "esp32").lower() == "stm32":
+        return {"ok": False, "detail": "сборка/прошивка STM32 пока отключена"}
     script = FW_DIR / "scripts" / "1_build.sh"
     if not script.is_file():
         return {"ok": False, "detail": f"нет {script}"}
@@ -625,8 +624,8 @@ def build(body: dict) -> dict:
 
 def flash(body: dict) -> dict:
     """Собрать (build=true) и прошить через 02_firmware/scripts/2_flash.sh."""
-    if BOARD != "esp32":
-        return {"ok": False, "detail": "сборка/прошивка STM32 в этом профиле пока отключена"}
+    if str(body.get("board") or "esp32").lower() == "stm32":
+        return {"ok": False, "detail": "сборка/прошивка STM32 пока отключена"}
     steps: list[dict] = []
     if body.get("build"):
         b = build(body)
@@ -767,7 +766,6 @@ def board_services_status() -> dict:
     esp_dev = _board_device("esp32")
     stm_dev = _board_device("stm32")
     esp_web = _service_get("http://127.0.0.1:8078/api/state")
-    stm_sup = _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping")
     stm_web = _service_get(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/state")
     return {
         "ok": True,
@@ -779,8 +777,8 @@ def board_services_status() -> dict:
             },
             "stm32": {
                 "present": bool(stm_dev), "device": stm_dev,
-                "supervisor": stm_sup, "webui": stm_web,
-                "running": stm_sup and stm_web,
+                "supervisor": True, "webui": stm_web,
+                "running": stm_web,
                 "url": f"http://127.0.0.1:{STM32_WEBUI_PORT}/",
             },
         },
@@ -825,32 +823,6 @@ def _run_stm32_script(name: str, env: dict | None = None,
     return {"ok": r.returncode == 0, "rc": r.returncode, "detail": out[-2000:]}
 
 
-def _start_own_stm32_supervisor() -> dict:
-    """Запустить второй экземпляр нашего же супервизора для STM32 (:8096)."""
-    if _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping"):
-        return {"ok": True, "detail": "уже работает"}
-    env = os.environ.copy()
-    env["SUP_BOARD"] = "stm32"
-    env["SUP_INSTANCE"] = "stm32"
-    env["SUP_PORT"] = str(STM32_SUP_PORT)
-    LOGS.mkdir(parents=True, exist_ok=True)
-    log_path = LOGS / "supervisor-stm32-start.log"
-    try:
-        with log_path.open("ab") as logf:
-            subprocess.Popen(
-                [sys.executable, str(HERE / "supervisor.py"),
-                 "--port", str(STM32_SUP_PORT)],
-                cwd=str(PROJ), env=env, stdin=subprocess.DEVNULL,
-                stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
-    except Exception as e:                           # noqa: BLE001
-        return {"ok": False, "detail": str(e)}
-    for _ in range(75):
-        if _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping"):
-            return {"ok": True, "detail": "запущен"}
-        time.sleep(0.2)
-    return {"ok": False, "detail": f"не дождались :{STM32_SUP_PORT}; лог {log_path}"}
-
-
 def board_service_control(board: str, action: str) -> dict:
     if board not in ("esp32", "stm32") or action not in ("start", "stop", "restart"):
         return {"ok": False, "detail": f"неизвестное действие: {board}/{action}"}
@@ -878,18 +850,12 @@ def board_service_control(board: str, action: str) -> dict:
         return {**r, "board": "esp32", "action": action,
                 "services": board_services_status()}
 
-    # STM32: второй экземпляр нашего супервизора :8096 + webui :8077.
+    # STM32: это же окно/супервизор :8095, отдельный webui :8077.
     if action == "start":
-        if not _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping"):
-            r = _start_own_stm32_supervisor()
-            if not r.get("ok"):
-                log_event("service/stm32/start", False, str(r)[-500:])
-                return {"ok": False, "detail": "STM32 supervisor: " + str(r.get("detail")),
-                        "board": "stm32", "action": action,
-                        "services": board_services_status()}
         if not _service_get(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/state"):
+            main_port = ARGS.port if ARGS else 8095
             r = _run_stm32_script("2_webui_start.sh", {
-                "STM32_SUP_URL": f"http://127.0.0.1:{STM32_SUP_PORT}",
+                "STM32_SUP_URL": f"http://127.0.0.1:{main_port}",
             })
             if not r.get("ok"):
                 log_event("service/stm32/start", False, str(r)[-500:])
@@ -905,20 +871,13 @@ def board_service_control(board: str, action: str) -> dict:
         ok = True
     else:
         r1 = _run_stm32_script("3_webui_stop.sh")
-        r2ok = True
-        if _service_get(f"http://127.0.0.1:{STM32_SUP_PORT}/api/ping"):
-            try:
-                _http_json(f"http://127.0.0.1:{STM32_SUP_PORT}/api/shutdown",
-                           "POST", {}, timeout=3)
-            except Exception:                       # noqa: BLE001
-                r2ok = False
-        ok = bool(r1.get("ok")) and r2ok
+        ok = bool(r1.get("ok"))
         for _ in range(30):
             st = board_services_status()["boards"]["stm32"]
-            if not st["supervisor"] and not st["webui"]:
+            if not st["webui"]:
                 break
             time.sleep(0.1)
-    log_event(f"service/stm32/{action}", ok, f"port={STM32_SUP_PORT}")
+    log_event(f"service/stm32/{action}", ok, "webui=8077")
     return {"ok": ok, "board": "stm32", "action": action,
             "services": board_services_status()}
 

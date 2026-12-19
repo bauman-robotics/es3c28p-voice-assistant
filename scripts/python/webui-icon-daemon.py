@@ -66,11 +66,14 @@ def set_icon(state: str) -> None:
         text = DESKTOP.read_text(encoding="utf-8")
     except OSError:
         return
-    text = re.sub(r"^Icon=.*$", f"Icon={APP_DIR / icon}", text, flags=re.M)
-    text = re.sub(r"^Comment=.*$", f"Comment={comment}", text, flags=re.M)
-    if "Comment=" not in text:
-        text = text.rstrip() + f"\nComment={comment}\n"
-    DESKTOP.write_text(text, encoding="utf-8")
+    new = re.sub(r"^Icon=.*$", f"Icon={APP_DIR / icon}", text, flags=re.M)
+    new = re.sub(r"^Comment=.*$", f"Comment={comment}", new, flags=re.M)
+    if "Comment=" not in new:
+        new = new.rstrip() + f"\nComment={comment}\n"
+    # Не перезаписываем .desktop каждые 2 секунды: иначе GNOME Dock
+    # перечитывает ярлык и иконка мигает. Пишем только при смене состояния.
+    if new != text:
+        DESKTOP.write_text(new, encoding="utf-8")
 
 
 def main() -> int:

@@ -72,3 +72,8 @@
 - `audio.c`: добавлены `audio_mic_run_active` и `audio_mic_stream_active`.
 - `proto.c`: добавлены команды `audioviz`, `audioperiod`, `audiotime`.
 - Сборка: `es3c28p_voice_assistant.bin` — 0xa65d0 (681 КБ), свободно 84 %.
+
+### 2026-12-19 — проверочный скрипт ESP32
+- Добавлен `tools/check_esp32.py`: через супервизор находит ESP32 по
+  `by-id`, проверяет `CMD:micseq`/`CMD:mic`, снимает поток `M`+hex,
+  пишет WAV 16 740 Гц и распознаёт его small-моделью Vosk.

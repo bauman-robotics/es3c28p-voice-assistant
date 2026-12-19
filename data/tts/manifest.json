@@ -1,0 +1,123 @@
+{
+  "generated": "2026-12-19 18:01:56",
+  "engines": {
+    "piper": {
+      "voice": "irina",
+      "files": [
+        {
+          "id": "hello",
+          "label": "Приветствие",
+          "text": "Привет! Я голосовой терминал на ESP32-S3.",
+          "file": "piper/irina/01_hello.wav",
+          "rate": 22050,
+          "samples": 117504,
+          "sec": 5.33
+        },
+        {
+          "id": "ready",
+          "label": "Готово",
+          "text": "Система готова к работе.",
+          "file": "piper/irina/02_ready.wav",
+          "rate": 22050,
+          "samples": 47104,
+          "sec": 2.14
+        },
+        {
+          "id": "listening",
+          "label": "Слушаю",
+          "text": "Слушаю вас.",
+          "file": "piper/irina/03_listening.wav",
+          "rate": 22050,
+          "samples": 30464,
+          "sec": 1.38
+        },
+        {
+          "id": "thanks",
+          "label": "Спасибо",
+          "text": "Спасибо! До встречи.",
+          "file": "piper/irina/04_thanks.wav",
+          "rate": 22050,
+          "samples": 57600,
+          "sec": 2.61
+        },
+        {
+          "id": "error",
+          "label": "Ошибка",
+          "text": "Внимание! Обнаружена ошибка.",
+          "file": "piper/irina/05_error.wav",
+          "rate": 22050,
+          "samples": 72192,
+          "sec": 3.27
+        },
+        {
+          "id": "ok_thanks_please",
+          "label": "Хорошо, спасибо, пожалуйста",
+          "text": "Хорошо, спасибо, пожалуйста.",
+          "file": "piper/irina/06_ok_thanks_please.wav",
+          "rate": 22050,
+          "samples": 77056,
+          "sec": 3.49
+        }
+      ]
+    },
+    "yandex": {
+      "voice": "alena",
+      "files": [
+        {
+          "id": "hello",
+          "label": "Приветствие",
+          "text": "Привет! Я голосовой терминал на ESP32-S3.",
+          "file": "yandex/alena/01_hello.wav",
+          "rate": 16000,
+          "samples": 75904,
+          "sec": 4.74
+        },
+        {
+          "id": "ready",
+          "label": "Готово",
+          "text": "Система готова к работе.",
+          "file": "yandex/alena/02_ready.wav",
+          "rate": 16000,
+          "samples": 32622,
+          "sec": 2.04
+        },
+        {
+          "id": "listening",
+          "label": "Слушаю",
+          "text": "Слушаю вас.",
+          "file": "yandex/alena/03_listening.wav",
+          "rate": 16000,
+          "samples": 21476,
+          "sec": 1.34
+        },
+        {
+          "id": "thanks",
+          "label": "Спасибо",
+          "text": "Спасибо! До встречи.",
+          "file": "yandex/alena/04_thanks.wav",
+          "rate": 16000,
+          "samples": 35037,
+          "sec": 2.19
+        },
+        {
+          "id": "error",
+          "label": "Ошибка",
+          "text": "Внимание! Обнаружена ошибка.",
+          "file": "yandex/alena/05_error.wav",
+          "rate": 16000,
+          "samples": 43953,
+          "sec": 2.75
+        },
+        {
+          "id": "ok_thanks_please",
+          "label": "Хорошо, спасибо, пожалуйста",
+          "text": "Хорошо, спасибо, пожалуйста.",
+          "file": "yandex/alena/06_ok_thanks_please.wav",
+          "rate": 16000,
+          "samples": 38938,
+          "sec": 2.43
+        }
+      ]
+    }
+  }
+}

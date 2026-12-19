@@ -40,6 +40,8 @@
   button:hover, .btn:hover { background:#5d7149; }
   button.ghost, .btn.ghost { background:#2c2b27; border:1px solid var(--line); }
   button.ghost:hover, .btn.ghost:hover { background:#373530; }
+  button.danger { background:#6d2f2f; }
+  button.danger:hover { background:#8a3b3b; }
   button:disabled { background:#3a3733; color:#6f6b66; cursor:default; }
   table { border-collapse:collapse; width:100%; }
   th,td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line);
@@ -61,6 +63,8 @@
     <div id="sup">Загрузка…</div>
     <div class="actions" style="margin-top:10px">
       <button onclick="restartSupervisor()">↻ Перезапустить супервизор</button>
+      <button class="danger" onclick="stopSupervisor()">■ Остановить супервизор</button>
+      <button class="ghost" onclick="closeBoardWindows()">✕ Закрыть окна плат</button>
       <button class="ghost" onclick="refreshAll()">⟳ Обновить</button>
       <a class="btn ghost" href="/api" target="_blank" rel="noopener">API JSON</a>
     </div>
@@ -193,6 +197,20 @@ async function restartSupervisor() {
   if (!confirm('Перезапустить супервизор?')) return;
   await fetch('/api/restart', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
   setTimeout(refreshAll, 2500);
+}
+async function stopSupervisor() {
+  if (!confirm('Остановить супервизор?')) return;
+  try { await fetch('/api/shutdown', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); } catch (e) {}
+  $('message').textContent = 'супервизор остановлен';
+}
+async function closeBoardWindows() {
+  if (!confirm('Закрыть все окна плат?')) return;
+  try {
+    const r = await j('/api/windows/close', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    $('message').textContent = r.ok ? 'команда закрытия отправлена' : 'окна плат не найдены';
+  } catch (e) {
+    $('message').textContent = 'ошибка связи с супервизором';
+  }
 }
 refreshAll();
 loadBoards();

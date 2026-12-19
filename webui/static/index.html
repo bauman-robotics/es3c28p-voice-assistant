@@ -1658,6 +1658,14 @@ async function micRefresh() {
   } catch (e) { box.innerHTML = '<span class="muted">список недоступен</span>'; }
 }
 
+
+/* Супервизор может попросить закрыть окно платы (кнопка «Закрыть окна плат»). */
+setInterval(async () => {
+  try {
+    const r = await fetch('/api/window/close', {cache: 'no-store'});
+    if (r.ok && (await r.json()).close) window.close();
+  } catch (e) {}
+}, 1000);
 </script>
 </body>
 </html>

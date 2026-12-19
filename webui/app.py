@@ -78,6 +78,7 @@ _MIC_LINE = re.compile(r"^M((?:[0-9A-Fa-f]{4})+)$")
 MIC_FS = 16740
 
 SUP = "http://127.0.0.1:8095"          # супервизор с доступом к железу
+_MAYBE_CLOSE_UNTIL = 0.0               # окно платы закрывается по сигналу supervisor
 BAUD = 512000
 
 app = FastAPI(title="ES3C28P ESP32-S3 — веб-интерфейс")
@@ -277,6 +278,23 @@ class SpeakerToneBody(BaseModel):
 class CfgBody(BaseModel):
     name: str
     value: str
+
+
+class WindowCloseBody(BaseModel):
+    sec: float = 5.0
+
+
+@app.get("/api/window/close")
+async def api_window_close_get() -> dict:
+    return {"close": time.time() < _MAYBE_CLOSE_UNTIL}
+
+
+@app.post("/api/window/close")
+async def api_window_close_set(body: WindowCloseBody | None = None) -> dict:
+    global _MAYBE_CLOSE_UNTIL
+    sec = float(body.sec if body else 5.0)
+    _MAYBE_CLOSE_UNTIL = time.time() + max(0.5, min(sec, 30.0))
+    return {"ok": True, "close": True, "for_sec": sec}
 
 
 @app.get("/api/state")

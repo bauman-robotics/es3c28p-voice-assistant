@@ -772,6 +772,25 @@ def board_services_status() -> dict:
     }
 
 
+def close_board_windows() -> dict:
+    """Попросить открытые webui плат закрыть свои вкладки (window.close())."""
+    results = {}
+    for key, port in (("esp32", 8078), ("stm32", 8077)):
+        if not _service_get(f"http://127.0.0.1:{port}/api/state"):
+            results[key] = {"ok": False, "detail": "webui не запущен"}
+            continue
+        try:
+            results[key] = _http_json(
+                f"http://127.0.0.1:{port}/api/window/close", "POST",
+                {"sec": 5}, timeout=2)
+            results[key]["ok"] = True
+        except Exception as e:                       # noqa: BLE001
+            results[key] = {"ok": False, "detail": str(e)}
+    ok = any(r.get("ok") for r in results.values())
+    log_event("windows/close", ok, str(results)[-500:])
+    return {"ok": ok, "results": results}
+
+
 def _run_stm32_script(name: str, env: dict | None = None,
                       timeout: int = 120) -> dict:
     script = STM32_PROJECT / name
@@ -1615,6 +1634,7 @@ ROUTES = [
     ("GET", "/api/boards", "порты и идентификация плат (CMD:id / CMD:micseq)"),
     ("GET", "/api/services", "статус сервисов ESP32 и STM32"),
     ("POST", "/api/services/{board}/{action}", "start/stop/restart сервиса платы"),
+    ("POST", "/api/windows/close", "попросить окна плат закрыться"),
     ("POST", "/api/uart/capture", "{port,sec,baud,reset,delay} — лог UART"),
     ("GET", "/api/logic/status", "логический анализатор: sigrok-cli, прошивка, устройства"),
     ("POST", "/api/logic/capture", "{samplerate,samples,channels} — снять цифровые каналы в CSV"),
@@ -1698,6 +1718,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(identify_boards())
             elif method == "GET" and path == "/api/services":
                 self._send(board_services_status())
+            elif method == "POST" and path == "/api/windows/close":
+                self._send(close_board_windows())
             elif method == "GET" and path == "/api/stlink/probe":
                 self._send(stlink_probe({}))
             elif method == "POST" and path == "/api/stlink/read":

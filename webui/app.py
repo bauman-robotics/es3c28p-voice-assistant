@@ -1,0 +1,1107 @@
+#!/usr/bin/env python3
+"""Веб-интерфейс платы STM32F411 + ILI9341 + LVGL.
+
+Запуск:
+    .venv/bin/python webui/app.py --port 8077
+    затем открыть http://127.0.0.1:8077
+
+Работа с железом не дублируется: приложение проксирует запросы к супервизору
+(127.0.0.1:8095), у которого уже есть доступ к портам, ST-Link и сборке.
+Так порт не открывают два процесса одновременно.
+
+Эндпоинты приложения:
+    GET  /                 страница
+    GET  /api/state        состояние: супервизор, порты, конфиг, сборка
+    POST /api/cmd          {text} — команда на плату (CMD:... или текст)
+    POST /api/log          {from} — забрать лог с смещения
+    GET  /api/images       картинки в photos/ и data/camera
+    GET  /api/preview      ?path=... — отдать картинку (для миниатюр)
+    POST /api/image/send   {path|test,size?,chunk?} — картинка на экран
+    POST /api/image/play   {images[],rounds?} — серия кадров
+    POST /api/image/upload файл -> photos/uploads/
+    GET  /api/config       значения флагов из config.h
+    POST /api/config       {name,value} — изменить флаг
+    POST /api/build        сборка прошивки
+    POST /api/flash        прошивка (build+verify+reset)
+    POST /api/reset        сброс МК
+    POST /api/snapshot     снимок с камеры (файл jpg)
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import re
+import shutil
+import time
+import asyncio
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+HERE = Path(__file__).resolve().parent
+PROJ = HERE.parent
+FW_DIR = PROJ / "ILI9341_stm32f411_LVGL"
+CONFIG_H = FW_DIR / "Core" / "Inc" / "config.h"
+PHOTOS = FW_DIR / "photos"
+UPLOADS = PHOTOS / "uploads"
+CAMERA = PROJ / "data" / "camera"
+MIC_DIR = PROJ / "data" / "mic"
+ASSISTANT_MODEL = PROJ / "data" / "models" / "vosk-model-small-ru-0.22"
+_MIC_LINE = re.compile(r"^M((?:[0-9A-Fa-f]{4})+)$")
+
+# Частота дискретизации микрофона: не 16000, а измеренная. Делитель I2S
+# подбирался замером под фактическую частоту ядра (15 МГц вместо расчётных
+# 38.4), поэтому WS = 16 740 Гц. Записать WAV как 16 кГц — тон 1 кГц уедет.
+MIC_FS = 16740
+
+SUP = "http://127.0.0.1:8095"          # супервизор с доступом к железу
+BAUD = 512000
+
+app = FastAPI(title="ILI9341 STM32F411 — веб-интерфейс")
+
+# картинки README ссылаются относительными путями (photos/menu.jpg)
+if PHOTOS.is_dir():
+    app.mount("/photos", StaticFiles(directory=str(PHOTOS)), name="photos")
+
+
+# --------------------------------------------------------------------------- #
+# общее
+# --------------------------------------------------------------------------- #
+async def sup(method: str, path: str, payload: dict | None = None,
+              timeout: float = 120.0) -> dict:
+    """Запрос к супервизору. Ошибки превращаем в понятный текст."""
+    url = SUP + path
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as cl:
+            r = await cl.request(method, url, json=payload)
+    except httpx.ConnectError:
+        raise HTTPException(503, "супервизор не запущен (127.0.0.1:8095)")
+    except httpx.TimeoutException:
+        raise HTTPException(504, f"супервизор не ответил за {timeout:.0f} с")
+    try:
+        return r.json()
+    except Exception:  # noqa: BLE001
+        return {"ok": r.is_success, "detail": r.text[:400]}
+
+
+# выбранный пользователем порт; None — автоматический выбор
+_port_override: str | None = None
+
+
+async def list_ports() -> list[str]:
+    st = await sup("GET", "/api/ports", timeout=10)
+    return [p["device"] for p in st.get("ports", [])]
+
+
+async def pick_port() -> str | None:
+    """Выбранный порт, иначе автоматически: сначала USB CDC, потом UART.
+
+    Если выбранный порт пропал (плату переподключили как другое устройство),
+    выбор сбрасывается и берётся доступный — интерфейс не ломается.
+    """
+    global _port_override
+    devs = await list_ports()
+    if _port_override and _port_override in devs:
+        return _port_override
+    _port_override = None
+    for pref in ("/dev/ttyACM", "/dev/ttyUSB"):
+        for d in devs:
+            if d.startswith(pref):
+                return d
+    return devs[0] if devs else None
+
+
+async def probe_link(port: str) -> dict:
+    """Проверить связь с платой бинарным PING (COBS-кадр прямо в порт).
+
+    Текстовые ответы уходят в UART, которого может не быть, а PING плата
+    отвечает в тот интерфейс, откуда пришёл запрос — то есть в CDC.
+    Кадр: 0x00 + COBS([0x01]) + 0x00 = 00 02 01 00.
+    """
+    started = await sup("POST", "/api/uart/pull",
+                        {"port": port, "baud": BAUD}, timeout=15)
+    mark = started.get("to", 0)
+    t0 = time.monotonic()
+    frame = bytes([0x00, 0x02, 0x01, 0x00]).hex()
+    w = await sup("POST", "/api/uart/write",
+                  {"port": port, "baud": BAUD, "hex": frame}, timeout=15)
+    if not w.get("ok"):
+        return {"ok": False, "port": port, "detail": w.get("detail") or "запись не удалась"}
+
+    for _ in range(12):                      # ждём до ~1.2 с
+        await asyncio.sleep(0.1)
+        r = await sup("POST", "/api/uart/pull",
+                      {"port": port, "baud": BAUD, "from": mark}, timeout=15)
+        text = r.get("text") or ""
+        # ответ PING содержит 0x81 (opcode|0x80), приветствие — строку [CDC]
+        if "\x02" in text or "[CDC]" in text or (r.get("bytes") or 0) > 0:
+            return {"ok": True, "port": port,
+                    "rtt_ms": round((time.monotonic() - t0) * 1000, 1),
+                    "reply": "PING ok"}
+    return {"ok": False, "port": port, "detail": "плата не ответила за 1.2 с"}
+
+
+
+# --------------------------------------------------------------------------- #
+# конфиг: читаем и меняем #define в config.h
+# --------------------------------------------------------------------------- #
+MODELS_DIR = PROJ / "data" / "models"
+ASR_CFG = PROJ / "data" / "asr_settings.json"   # настройки ассистента (усиление и др.)   # каталоги моделей Vosk
+OUT_DIR = PROJ / "data" / "video"       # записи ассистента (asr_self.wav)
+
+# что разрешено менять из веба: имя -> (подпись, тип, варианты)
+CFG_EDITABLE: dict[str, tuple[str, str, list[str] | None]] = {
+    "APP_IFACE": ("Интерфейс", "enum", ["APP_IFACE_CDC", "APP_IFACE_UART", "APP_IFACE_NONE"]),
+    "ENABLE_IMAGE_MODE": ("Режим картинки", "bool", None),
+    "HOST_SCREEN_COMBINED": ("Текст и картинка в одном пункте", "bool", None),
+    "ENABLE_UI_MENU": ("Старт из меню", "bool", None),
+    "HOST_TEXT_DARK": ("Экран хоста: тёмный стиль", "bool", None),
+    "KEYBOARD_DARK": ("Клавиатура: тёмный стиль", "bool", None),
+}
+CFG_SHOW = ["APP_IFACE", "ENABLE_IMAGE_MODE", "HOST_SCREEN_COMBINED",
+            "ENABLE_UI_MENU", "HOST_TEXT_DARK", "KEYBOARD_DARK",
+            "TOUCH_LONG_PRESS_MS", "TOUCH_CALIB_EXIT_IDLE_MS",
+            "DEMO_CUBE_MS", "DEMO_KEYBOARD_MS", "UART_RX_DIAG"]
+
+RE_DEFINE = r"(#define\s+{name}\s+)(\S+)"
+
+
+def read_config() -> dict[str, Any]:
+    if not CONFIG_H.exists():
+        return {}
+    text = CONFIG_H.read_text(encoding="utf-8", errors="replace")
+    out: dict[str, Any] = {}
+    for name in set(CFG_SHOW) | set(CFG_EDITABLE):
+        m = re.search(RE_DEFINE.format(name=re.escape(name)), text)
+        if m:
+            out[name] = m.group(2).strip()
+    return out
+
+
+def write_config(name: str, value: str) -> None:
+    if name not in CFG_EDITABLE:
+        raise HTTPException(400, f"менять {name} из веба нельзя")
+    _, kind, options = CFG_EDITABLE[name]
+    if kind == "bool" and value not in ("0", "1"):
+        raise HTTPException(400, "для флага допустимо 0 или 1")
+    if kind == "enum" and options and value not in options:
+        raise HTTPException(400, f"допустимо: {', '.join(options)}")
+    text = CONFIG_H.read_text(encoding="utf-8")
+    new, n = re.subn(RE_DEFINE.format(name=re.escape(name)), rf"\g<1>{value}", text, count=1)
+    if n == 0:
+        raise HTTPException(404, f"в config.h нет {name}")
+    CONFIG_H.write_text(new, encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- #
+# модели запросов
+# --------------------------------------------------------------------------- #
+class CmdBody(BaseModel):
+    text: str
+    as_cobs: bool = False      # отправить бинарным кадром (опкод 0x06)
+
+
+class LogBody(BaseModel):
+    frm: int = 0
+
+
+class ImageBody(BaseModel):
+    path: str | None = None
+    test: str | None = None
+    size: str | None = None
+    chunk: int = 1080
+
+
+class PlayBody(BaseModel):
+    images: list[str]
+    rounds: int = 1
+    chunk: int = 1080
+
+
+class MicRecBody(BaseModel):
+    ms: int = 3000      # по умолчанию 3 с (в GUI выбор 3..30 с шагом 3)
+    gain: int = 5        # x32 — рабочее усиление для INMP441
+
+
+class MicLevelBody(BaseModel):
+    gain: int | None = None
+
+
+class CfgBody(BaseModel):
+    name: str
+    value: str
+
+
+@app.get("/api/state")
+async def api_state() -> dict:
+    ports: list[str] = []
+    try:
+        st = await sup("GET", "/api/ports", timeout=10)
+        ports = [p["device"] for p in st.get("ports", [])]
+    except HTTPException as e:
+        return {"ok": False, "supervisor": False, "detail": str(e.detail),
+                "ports": [], "config": read_config()}
+    try:
+        cur = await pick_port()
+    except HTTPException:
+        cur = None
+    return {
+        "ok": True,
+        "supervisor": True,
+        "ports": ports,
+        "port": cur,
+        "port_manual": _port_override,
+        "cdc": any(p.startswith("/dev/ttyACM") for p in ports),
+        "config": read_config(),
+        "editable": {k: {"label": v[0], "kind": v[1], "options": v[2]}
+                     for k, v in CFG_EDITABLE.items()},
+        "images": len(list(PHOTOS.glob("*.jpg")) + list(PHOTOS.glob("*.png"))),
+    }
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index() -> HTMLResponse:
+    html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
+    # без запрета кэша браузер после обновления интерфейса показывает старую
+    # страницу и «новых вкладок не видно»
+    return HTMLResponse(html, headers={
+        "Cache-Control": "no-store, must-revalidate",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    })
+
+
+# --------------------------------------------------------------------------- #
+# команды и лог
+# --------------------------------------------------------------------------- #
+class PortBody(BaseModel):
+    device: str = "auto"
+
+
+@app.post("/api/port")
+async def api_port(body: PortBody) -> dict:
+    """Выбрать порт вручную; device="auto" — вернуть автоматический выбор."""
+    global _port_override
+    if body.device == "auto":
+        _port_override = None
+        return {"ok": True, "port": await pick_port(), "manual": None}
+    devs = await list_ports()
+    if body.device not in devs:
+        raise HTTPException(404, f"порта {body.device} нет среди {devs or 'пусто'}")
+    _port_override = body.device
+    return {"ok": True, "port": _port_override, "manual": _port_override}
+
+
+@app.get("/api/link")
+async def api_link() -> dict:
+    """Есть ли связь с платой (по ответу на команду)."""
+    port = await pick_port()
+    if not port:
+        return {"ok": False, "detail": "нет порта: подключите плату"}
+    return await probe_link(port)
+
+
+def cobs_encode(data: bytes) -> bytes:
+    """COBS: убирает нули, чтобы 0x00 был однозначным разделителем кадров."""
+    out = bytearray([0])
+    code_pos, code = 0, 1
+    for b in data:
+        if b == 0:
+            out[code_pos] = code
+            code_pos = len(out)
+            out.append(0)
+            code = 1
+        else:
+            out.append(b)
+            code += 1
+            if code == 0xFF:
+                out[code_pos] = code
+                code_pos = len(out)
+                out.append(0)
+                code = 1
+    out[code_pos] = code
+    return bytes(out)
+
+
+def cmd_frame(text: str) -> bytes:
+    """Кадр бинарной команды: 0x00 + COBS([0x06][текст]) + 0x00."""
+    t = text.strip()
+    for pref in ("CMD:", "cmd:"):
+        if t.startswith(pref):
+            t = t[4:].strip()
+            break
+    return b"\x00" + cobs_encode(bytes([0x06]) + t.encode("utf-8")) + b"\x00"
+
+
+@app.post("/api/cmd")
+async def api_cmd(body: CmdBody) -> dict:
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта: подключите USB платы или UART-переходник")
+    if body.as_cobs:
+        frame = cmd_frame(body.text)
+        r = await sup("POST", "/api/uart/write",
+                      {"port": port, "baud": BAUD, "hex": frame.hex()}, timeout=30)
+        return {"ok": r.get("ok", False), "port": port, "bytes": r.get("bytes"),
+                "detail": r.get("detail"), "as_cobs": True,
+                "frame": frame.hex(), "text": body.text.strip()}
+    r = await sup("POST", "/api/uart/write",
+                  {"port": port, "baud": BAUD, "text": body.text + "\n"}, timeout=30)
+    return {"ok": r.get("ok", False), "port": port, "bytes": r.get("bytes"),
+            "detail": r.get("detail"), "as_cobs": False, "text": body.text.strip()}
+
+
+@app.post("/api/log")
+async def api_log(body: LogBody) -> dict:
+    port = await pick_port()
+    if not port:
+        return {"ok": False, "detail": "нет порта"}
+    r = await sup("POST", "/api/uart/pull",
+                  {"port": port, "baud": BAUD, "from": body.frm}, timeout=30)
+    return {"ok": r.get("ok", False), "text": r.get("text") or "",
+            "to": r.get("to", body.frm)}
+
+
+# --------------------------------------------------------------------------- #
+# картинки
+# --------------------------------------------------------------------------- #
+@app.get("/api/images")
+async def api_images() -> dict:
+    out = []
+    for d in (PHOTOS, CAMERA):
+        if d.is_dir():
+            for f in sorted(d.iterdir()):
+                if f.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                    out.append({"path": f.name, "full": str(f),
+                                "bytes": f.stat().st_size,
+                                "src": "photos" if d == PHOTOS else "camera"})
+    return {"ok": True, "images": out}
+
+
+@app.get("/api/preview")
+async def api_preview(path: str) -> Response:
+    name = Path(path).name
+    for d in (PHOTOS, CAMERA, UPLOADS):
+        f = d / name
+        if f.exists():
+            return FileResponse(f, media_type="image/jpeg")
+    raise HTTPException(404, "нет такой картинки")
+
+
+@app.post("/api/image/send")
+async def api_image_send(body: ImageBody) -> dict:
+    if not body.path and not body.test:
+        raise HTTPException(400, "нужен path или test")
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта")
+    payload: dict[str, Any] = {"port": port, "chunk": body.chunk}
+    if body.test:
+        payload["test"] = body.test
+    else:
+        # ищем файл среди photos/ и data/camera
+        name = Path(str(body.path)).name
+        for d in (PHOTOS, CAMERA):
+            if (d / name).exists():
+                payload["path"] = str(d / name)
+                break
+        else:
+            raise HTTPException(404, f"нет файла {name}")
+    if body.size:
+        payload["size"] = body.size
+    return await sup("POST", "/api/img/send", payload, timeout=180)
+
+
+@app.post("/api/image/play")
+async def api_image_play(body: PlayBody) -> dict:
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта")
+    paths = []
+    for p in body.images:
+        name = Path(p).name
+        for d in (PHOTOS, CAMERA):
+            if (d / name).exists():
+                paths.append(str(d / name))
+                break
+        else:
+            raise HTTPException(404, f"нет файла {name}")
+    return await sup("POST", "/api/img/play",
+                     {"port": port, "images": paths, "rounds": body.rounds,
+                      "chunk": body.chunk}, timeout=300)
+
+
+@app.post("/api/image/upload")
+async def api_image_upload(file: UploadFile = File(...)) -> dict:
+    UPLOADS.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[^\w.\-]+", "_", Path(file.filename or "upload.jpg").name)
+    dst = UPLOADS / name
+    with dst.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+    return {"ok": True, "path": dst.name, "bytes": dst.stat().st_size}
+
+
+# --------------------------------------------------------------------------- #
+# конфиг, сборка, прошивка
+# --------------------------------------------------------------------------- #
+
+# --------------------------------------------------------------------------- #
+# микрофон
+# --------------------------------------------------------------------------- #
+
+async def _uart_mark(port: str) -> int:
+    r = await sup("POST", "/api/uart/pull", {"port": port, "baud": BAUD}, timeout=20)
+    return int(r.get("to") or 0)
+
+
+async def _uart_wait(port: str, mark: int, needle: str, timeout: float = 4.0) -> tuple[str, int]:
+    """Писать команду и ждать в потоке нужную подстроку.
+
+    Ответы платы идут через буфер CDC с задержкой до пары секунд, поэтому
+    «отправил и сразу читаю» не работает: ждём именно по тексту.
+    """
+    text = ""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        r = await sup("POST", "/api/uart/pull",
+                      {"port": port, "baud": BAUD, "from": mark}, timeout=20)
+        text += r.get("text") or ""
+        mark = int(r.get("to") or mark)
+        if needle in text:
+            break
+        await asyncio.sleep(0.15)
+    return text, mark
+
+
+async def mic_send(port: str, text: str, needle: str, timeout: float = 4.0) -> str:
+    mark = await _uart_mark(port)
+    await sup("POST", "/api/uart/write",
+              {"port": port, "baud": BAUD, "text": text + "\n"}, timeout=20)
+    out, _ = await _uart_wait(port, mark, needle, timeout)
+    return out
+
+
+def _parse_mic_line(text: str) -> dict | None:
+    """Разобрать строку CMD:mic: пик, dBFS, AC rms, размах."""
+    m = re.search(r"пик=(\d+) \((-?[\d.]+) dBFS\) \| AC rms=([\d.]+) \| размах=(\d+)",
+                  text)
+    if not m:
+        return None
+    return {"peak": int(m.group(1)), "dbfs": float(m.group(2)),
+            "rms": float(m.group(3)), "span": int(m.group(4))}
+
+
+@app.post("/api/mic/level")
+async def api_mic_level(body: MicLevelBody) -> dict:
+    """Один замер уровня (CMD:mic). Для индикатора в интерфейсе."""
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта")
+    if body.gain is not None:
+        await mic_send(port, f"CMD:micgain {body.gain}", "усиление", timeout=3.0)
+    # Если такт не идёт, DR пуст и уровня не будет — включаем и ждём подтверждения
+    await mic_send(port, "CMD:micrun", "такт", timeout=4.0)
+    # плата иногда склеивает приветствие с командой при переоткрытии порта —
+    # поэтому две попытки
+    text = await mic_send(port, "CMD:mic", "пик=", timeout=4.0)
+    lvl = _parse_mic_line(text)
+    if not lvl:
+        text += await mic_send(port, "CMD:mic", "пик=", timeout=4.0)
+        lvl = _parse_mic_line(text)
+    if not lvl:
+        return {"ok": False, "detail": "плата не ответила на CMD:mic",
+                "text": text[-200:]}
+    return {"ok": True, **lvl}
+
+
+@app.post("/api/mic/record")
+async def api_mic_record(body: MicRecBody) -> dict:
+    """Записать звук и сохранить WAV.
+
+    Пишем через ПОТОК (`CMD:micstream`): плата отдаёт готовые половины
+    DMA-буфера строками "M"+hex, время не рвётся. Прежний путь `CMD:micrec`
+    делал снимки одного и того же буфера с наложением и давал артефакты:
+    в записи голоса было всего 457 уникальных значений на 68 000 отсчётов,
+    полношкальные перескоки и 4 % нулей.
+    """
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта")
+    ms = max(200, min(int(body.ms), 30000))
+    gain = max(0, min(int(body.gain), 6))
+
+    # ВАЖНО: все три команды — ОДНОЙ записью и БЕЗ ожидания ответов.
+    # Иначе каждая команда ждёт ответ через буфер CDC (~2 с), а `micrun`
+    # к тому же ждал слово «такт», которого в ответе «приём уже идёт» нет —
+    # запись стартовала через 6–10 секунд после нажатия кнопки.
+    await sup("POST", "/api/uart/write",
+              {"port": port, "baud": BAUD,
+               "text": f"CMD:micrun\nCMD:micgain {gain}\nCMD:micstream 1\n"},
+              timeout=20)
+
+    need = int(MIC_FS * ms / 1000.0)
+    samples: list[int] = []
+    pend = ""
+    mark = await _uart_mark(port)
+    t_first = 0.0          # окно считаем от первого кадра, а не от нажатия
+    deadline = time.time() + ms / 1000.0 + 12.0
+    try:
+        while time.time() < deadline and len(samples) < need:
+            r = await sup("POST", "/api/uart/pull",
+                          {"port": port, "baud": BAUD, "from": mark}, timeout=30)
+            mark = r.get("to", mark)
+            chunk = pend + (r.get("text") or "").replace("\r", "")
+            *lines, pend = chunk.split("\n")
+            for ln in lines:
+                ln = ln.strip()
+                # строго "M" + hex: иначе строка "MSG: ..." тоже начинается
+                # с M и роняет разбор (проверено — запись обрывалась).
+                m = _MIC_LINE.match(ln)
+                if not m:
+                    continue
+                hx = m.group(1)
+                for i in range(0, len(hx), 4):
+                    v = int(hx[i:i + 4], 16)
+                    samples.append(v - 0x10000 if v & 0x8000 else v)
+            # собираем ровно need отсчётов: обрывать по часам нельзя, данные
+            # приходят с задержкой, и 30 с давали 29.56 с
+            await asyncio.sleep(0.005)
+    finally:
+        await mic_send(port, "CMD:micstream 0", "поток", timeout=3.0)
+
+    samples = samples[:need]
+    if len(samples) < 64:
+        return {"ok": False, "detail": "не удалось получить отсчёты",
+                "samples": len(samples)}
+
+    # WAV + статистика
+    MIC_DIR.mkdir(parents=True, exist_ok=True)
+    name = time.strftime("mic_%Y%m%d_%H%M%S.wav")
+    path = MIC_DIR / name
+    import wave
+    import struct
+    raw = b"".join(struct.pack("<h", max(-32768, min(32767, v))) for v in samples)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(MIC_FS)
+        w.writeframes(raw)
+
+    stats = _wav_stats(samples)
+    return {"ok": True, "file": name, "samples": len(samples),
+            "sec": round(len(samples) / MIC_FS, 2), "fs": MIC_FS,
+            "gain": gain, **stats}
+
+
+def _wav_stats(samples: list[int]) -> dict:
+    n = len(samples)
+    if n == 0:
+        return {}
+    mean = sum(samples) / n
+    ac = [v - mean for v in samples]
+    peak = max(abs(v) for v in ac) or 1
+    rms = (sum(v * v for v in ac) / n) ** 0.5
+    clipped = sum(1 for v in samples if abs(v) >= 32760)
+    import math
+    return {
+        "peak": int(peak),
+        "dbfs": round(20 * math.log10(peak / 32768), 1),
+        "rms": int(rms),
+        "offset": int(mean),
+        "clipped_pct": round(100 * clipped / n, 1),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Ассистент: поток с платы → Vosk → текст в GUI
+# ---------------------------------------------------------------------------
+class AsstBody(BaseModel):
+    gain: int = 5
+    cmds: bool = False   # голосовые команды плате по умолчанию выключены
+    screen: int = 2      # 0 — не трогать, 1 — визуализация, 2 — текст (по умолчанию)
+    clipboard: bool = False   # копировать распознанное в буфер обмена ПК
+    phrases: list[str] | None = None   # грамматика: распознавать только эти фразы
+    model: str | None = None           # имя каталога модели в data/models
+    record: bool = False               # писать в WAV то, что идёт в Vosk
+
+
+_asst = None
+
+
+async def _get_assistant():
+    """Создать ассистента при первом обращении (модель грузится лениво)."""
+    global _asst
+    if _asst is None:
+        from assistant import Assistant
+        port = await pick_port()
+        if not port:
+            raise HTTPException(409, "нет порта")
+        _asst = Assistant(sup, port, BAUD, ASSISTANT_MODEL)
+    return _asst
+
+
+@app.post("/api/assistant/start")
+async def api_assistant_start(body: AsstBody) -> dict:
+    a = await _get_assistant()
+    return await a.start(gain=body.gain, cmds=body.cmds, screen=body.screen,
+                         clipboard=body.clipboard)
+
+
+@app.post("/api/assistant/stop")
+async def api_assistant_stop() -> dict:
+    a = await _get_assistant()
+    # «Стоп» в GUI — вернуть плату в меню; программные остановки экран не трогают
+    return await a.stop(close_screen=True)
+
+
+class LiveBody(BaseModel):
+    gain: int = 5
+    sink: str = "dsh_mic"
+
+
+_live = None
+
+
+async def _get_live():
+    global _live
+    if _live is None:
+        from assistant import LiveSink
+        port = await pick_port()
+        if not port:
+            raise HTTPException(409, "нет порта")
+        _live = LiveSink(sup, port, BAUD)
+    return _live
+
+
+@app.post("/api/mic/live/start")
+async def api_live_start(body: LiveBody) -> dict:
+    a = await _get_live()
+    a.sink = body.sink or "dsh_mic"
+    return await a.start(gain=body.gain)
+
+
+@app.post("/api/mic/live/stop")
+async def api_live_stop() -> dict:
+    a = await _get_live()
+    return await a.stop()
+
+
+@app.get("/api/mic/live/state")
+async def api_live_state() -> dict:
+    a = await _get_live()
+    return {"ok": True, **a.state()}
+
+
+@app.post("/api/assistant/settings")
+async def api_assistant_settings(body: AsstBody) -> dict:
+    """Сохранить настройки ассистента без запуска.
+
+    Нужно, чтобы автозапуск с платы (сторож) брал усиление, экран и
+    «копировать в буфер» из того, что выставлено в интерфейсе.
+    """
+    a = await _get_assistant()
+    a.gain = max(0, min(int(body.gain), 6))
+    a.cmds_on = bool(body.cmds)
+    a.screen = int(body.screen)
+    if body.record:
+        a.record_path = str(OUT_DIR / "asr_self.wav")
+    elif body.record is False and getattr(body, "record", None) is not None:
+        a.record_path = ""
+    if body.model:
+        r = await a.set_model(body.model)
+        if not r.get("ok"):
+            raise HTTPException(400, r.get("detail") or "нет модели")
+    if body.phrases is not None:
+        a.phrases_grammar = [str(p) for p in body.phrases if str(p).strip()]
+    _asr_save(a)
+    a.clipboard = bool(body.clipboard)
+    return {"ok": True, **{k: a.state()[k] for k in ("gain", "cmds_on", "screen", "clipboard")}}
+
+
+@app.get("/api/assistant/state")
+async def api_assistant_state() -> dict:
+    a = await _get_assistant()
+    st = a.state()
+    st["watch_error"] = _asr_watch_err
+    return {"ok": True, **st}
+
+
+@app.get("/api/assistant/models")
+async def api_assistant_models() -> dict:
+    """Доступные модели Vosk в data/models (каталоги с am/conf/graph)."""
+    root = MODELS_DIR
+    out = []
+    if root.is_dir():
+        for d in sorted(root.iterdir()):
+            if d.is_dir() and (d / "am").is_dir():
+                size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+                out.append({"name": d.name, "mb": round(size / 1048576)})
+    a = await _get_assistant()
+    return {"ok": True, "models": out, "current": a.model_name}
+
+
+class AsstGainBody(BaseModel):
+    gain: int
+
+
+def _asr_load() -> dict:
+    """Прочитать сохранённые настройки ассистента (усиление и т.п.)."""
+    try:
+        return json.loads(ASR_CFG.read_text(encoding="utf-8"))
+    except Exception:                                  # noqa: BLE001
+        return {}
+
+
+def _asr_save(a) -> None:
+    """Сохранить настройки, чтобы они переживали перезапуск сервера."""
+    try:
+        ASR_CFG.parent.mkdir(parents=True, exist_ok=True)
+        ASR_CFG.write_text(json.dumps({
+            "gain": a.gain, "cmds": a.cmds_on, "screen": a.screen,
+            "clipboard": a.clipboard, "model": a.model_name,
+        }, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:                                  # noqa: BLE001
+        pass
+
+
+@app.post("/api/assistant/gain")
+async def api_assistant_gain(body: AsstGainBody) -> dict:
+    """Усиление — единственный источник правды: настройка + сразу плате.
+
+    Раньше значение сохранялось и применялось только при старте распознавания,
+    поэтому «x32» в GUI могло не совпадать с тем, что реально стоит на плате.
+    """
+    a = await _get_assistant()
+    g = max(0, min(int(body.gain), 6))
+    a.gain = g
+    _asr_save(a)
+    sent = None
+    if a.running:
+        port = await pick_port()
+        if port:
+            r = await sup("POST", "/api/uart/write",
+                          {"port": port, "baud": BAUD, "text": f"CMD:micgain {g}\n"},
+                          timeout=10)
+            sent = bool(r.get("ok"))
+    return {"ok": True, "gain": g, "applied": sent}
+
+
+@app.post("/api/assistant/pause")
+async def api_assistant_pause() -> dict:
+    a = await _get_assistant()
+    return a.pause()
+
+
+@app.post("/api/assistant/resume")
+async def api_assistant_resume() -> dict:
+    a = await _get_assistant()
+    return a.resume()
+
+
+@app.post("/api/assistant/clear")
+async def api_assistant_clear() -> dict:
+    a = await _get_assistant()
+    a.phrases.clear()
+    a.partial = ""
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Сторож экрана «Ассистент» на плате
+#
+# Плата при входе в режим присылает в лог «[ASR] on», при выходе — «[ASR] off».
+# Сервер сам поднимает поток и распознавание: браузер для этого не нужен.
+# ---------------------------------------------------------------------------
+_asr_mark = None
+_asr_watch_err = ""
+_asr_tail = ""      # хвост прошлого опроса: строки рвутся между порциями
+
+
+async def _asr_watch() -> None:
+    global _asr_mark, _asr_tail
+    while True:
+        try:
+            port = await pick_port()
+            if port is None:
+                _asr_mark = None
+                await asyncio.sleep(2.0)
+                continue
+            if _asr_mark is None:
+                # При старте смотрим последние строки: плата могла уже быть
+                # на экране «Ассистент» (метка пришла раньше, чем мы встали).
+                r0 = await sup("POST", "/api/uart/pull",
+                               {"port": port, "baud": BAUD,
+                                "from": 10 ** 9}, timeout=20)
+                end = r0.get("to") or 0
+                back = max(0, end - 8192)
+                recent = await sup("POST", "/api/uart/pull",
+                                   {"port": port, "baud": BAUD,
+                                    "from": back}, timeout=20)
+                _asr_mark = end
+                text = recent.get("text") or ""
+                if "[ASR] on" in text and "[ASR] off" not in text[text.rfind("[ASR] on"):]:
+                    a = await _get_assistant()
+                    if not a.running:
+                        await a.start(gain=a.gain, cmds=a.cmds_on, screen=2,
+                                       clipboard=a.clipboard,
+                                       phrases=a.phrases_grammar or None,
+                                       model=a.model_name)
+            else:
+                r = await sup("POST", "/api/uart/pull",
+                              {"port": port, "baud": BAUD,
+                               "from": _asr_mark}, timeout=20)
+                # Строка может разрезаться между опросами («…\r\nM» + «SG: …»),
+                # поэтому ищем маркер в хвосте прошлой порции плюс нынешней.
+                text = _asr_tail + (r.get("text") or "")
+                _asr_tail = text[-64:]
+                _asr_mark = r.get("to", _asr_mark)
+                if "[ASR] on" in text:
+                    a = await _get_assistant()
+                    if not a.running:
+                        # screen=2: плата уже на экране «Ассистент», и фразы
+                        # должны идти в его окно (с screen=0 окно оставалось пустым)
+                        await a.start(gain=a.gain, cmds=a.cmds_on, screen=2,
+                                       clipboard=a.clipboard,
+                                       phrases=a.phrases_grammar or None,
+                                       model=a.model_name)
+                    elif time.time() - getattr(a, "started_at", 0) > 10.0:
+                        # Плата перезагрузилась — её приём сброшен, а мы всё
+                        # ещё «работаем» и ждём впустую. Перезапускаем начисто.
+                        # НО: если ассистента запустили только что (< 10 с), это
+                        # эхо нашей же команды [ASR] on — перезапуск съедал
+                        # первые секунды речи (счётчики откатывались на нуль).
+                        a.screen = 2
+                        await a.stop()
+                        await a.start(gain=a.gain, cmds=a.cmds_on, screen=2,
+                                       clipboard=a.clipboard,
+                                       phrases=a.phrases_grammar or None,
+                                       model=a.model_name)
+                if "[ASR] off" in text:
+                    a = await _get_assistant()
+                    if a.running:
+                        await a.stop()
+        except Exception as e:                 # noqa: BLE001
+            # не глотаем молча: последняя ошибка видна в состоянии ассистента
+            global _asr_watch_err
+            _asr_watch_err = f"{type(e).__name__}: {e}"
+        await asyncio.sleep(1.0)
+
+
+async def _apply_saved_settings() -> None:
+    """Применить сохранённые настройки ассистента при старте сервера."""
+    cfg = _asr_load()
+    a = await _get_assistant()
+    if "gain" in cfg:
+        a.gain = max(0, min(int(cfg["gain"]), 6))
+    a.cmds_on = bool(cfg.get("cmds", a.cmds_on))
+    a.screen = int(cfg.get("screen", a.screen))
+    a.clipboard = bool(cfg.get("clipboard", a.clipboard))
+    if cfg.get("model"):
+        await a.set_model(str(cfg["model"]))
+    print(f"[asr] настройки: усиление x{1 << a.gain}, модель {a.model_name}, "
+          f"экран {a.screen}, команды {'вкл' if a.cmds_on else 'выкл'}")
+
+
+async def _preload_model() -> None:
+    """Загрузить модель заранее, как в BPI: тогда первое нажатие «Слушать» не
+    ждёт 1-40 с. Смена модели в GUI сбрасывает кеш, и следующий старт снова
+    грузит её (это ожидаемо)."""
+    try:
+        a = await _get_assistant()
+        await asyncio.to_thread(a._load_model)
+        print(f"[asr] модель предзагружена: {a.model_name}")
+    except Exception as e:                             # noqa: BLE001
+        print(f"[asr] предзагрузка не удалась: {e}")
+
+
+@app.on_event("startup")
+async def _start_watchers() -> None:
+    asyncio.create_task(_asr_watch())
+    await _apply_saved_settings()
+    asyncio.create_task(_preload_model())
+
+
+@app.get("/api/mic/files")
+async def api_mic_files() -> dict:
+    out = []
+    if MIC_DIR.is_dir():
+        for p in sorted(MIC_DIR.glob("*.wav"), reverse=True)[:50]:
+            out.append({"name": p.name, "size": p.stat().st_size,
+                        "mtime": int(p.stat().st_mtime)})
+    return {"ok": True, "files": out}
+
+
+@app.get("/api/mic/file/{name}")
+async def api_mic_file(name: str) -> FileResponse:
+    safe = Path(name).name
+    p = MIC_DIR / safe
+    if not p.is_file() or p.suffix != ".wav":
+        raise HTTPException(404, "нет такого файла")
+    return FileResponse(str(p), media_type="audio/wav", filename=safe)
+
+
+@app.get("/api/mic/spectrum/{name}")
+async def api_mic_spectrum(name: str) -> dict:
+    """Разбор записанного WAV: основная частота и гармоники (без numpy)."""
+    import math
+    import struct
+    safe = Path(name).name
+    p = MIC_DIR / safe
+    if not p.is_file():
+        raise HTTPException(404, "нет такого файла")
+    data = p.read_bytes()
+    # пропускаем 44-байтовый заголовок WAV
+    body = data[44:]
+    vals = list(struct.unpack("<%dh" % (len(body) // 2), body[:len(body) // 2 * 2]))
+    if len(vals) < 256:
+        return {"ok": False, "detail": "слишком короткая запись"}
+    n = min(len(vals), 8192)
+    segment = vals[:n]
+    mean = sum(segment) / n
+    ac = [v - mean for v in segment]
+
+    # грубый поиск основной частоты: автокорреляция по диапазону 80..4000 Гц
+    best_f, best_v = 0.0, 0.0
+    lo = max(2, int(MIC_FS / 4000))
+    hi = min(n // 2, int(MIC_FS / 80))
+    norm = sum(v * v for v in ac) or 1
+    for lag in range(lo, hi):
+        acc = 0
+        for i in range(0, n - lag):
+            acc += ac[i] * ac[i + lag]
+        v = acc / norm
+        if v > best_v:
+            best_v, best_f = v, MIC_FS / lag
+    return {"ok": True, "file": safe, "freq": round(best_f, 1),
+            "confidence": round(best_v, 3), "samples": n}
+
+
+@app.get("/api/readme", response_class=HTMLResponse)
+async def api_readme() -> HTMLResponse:
+    """README проекта, отрендеренный в HTML (mdview без зависимостей)."""
+    import mdview
+    md = (FW_DIR / "README.md").read_text(encoding="utf-8", errors="replace")
+    return HTMLResponse(mdview.render(md))
+
+
+# справочник команд: то, что реально понимает handle_cmd() в uart_chat.c
+COMMANDS: list[tuple[str, str]] = [
+    ("menu", "меню режимов"),
+    ("clock", "экран часов"),
+    ("cube", "вращающийся 3D-куб"),
+    ("colors", "эталонные цветные полосы"),
+    ("keyboard", "клавиатура (латиница/кириллица)"),
+    ("text", "большое текстовое окно (экран хоста)"),
+    ("calib", "подменю калибровки тача"),
+    ("calibrun", "сразу начать калибровку"),
+    ("caltest", "экран проверки калибровки"),
+    ("calsave", "сохранить таблицу калибровки во флеш"),
+    ("calreset", "стереть пользовательскую, вернуть заводскую"),
+    ("calinfo", "что действует сейчас и есть ли запись во флеше"),
+    ("demo", "автономное демо (сценарий ~80 с)"),
+    ("stopdemo", "остановить демо"),
+    ("demopause [0]", "пауза демо (0 — продолжить)"),
+    ("demorestart", "начать демо заново с первого шага"),
+    ("tap X Y", "эмуляция касания (нажать и отпустить)"),
+    ("down X Y", "нажать и держать"),
+    ("up", "отпустить"),
+    ("dot on|off", "показывать маркер эмуляции касания"),
+    ("time HH:MM[:SS]", "установить время (без аргумента — текущее)"),
+    ("date DD.MM.YYYY", "установить дату (без аргумента — текущая)"),
+    ("imgbegin W H", "начать приём картинки (W×H, до 320×240)"),
+    ("imghex <hex>", "пиксели RGB565 кусками (медленный путь)"),
+    ("imgend", "завершить приём картинки"),
+    ("fillcolor RRGGBB", "залить экран цветом RGB565 (проверка панели)"),
+    ("audio", "экран визуализации звука"),
+    ("audioviz N", "вариант 0 осц, 1 спектр, 2 зеркальный, 3 оба, 4 без"),
+    ("audioperiod N", "период кадров визуализации, мс"),
+    ("audiotime", "статистика кадров визуализации"),
+    ("asr", "экран ассистента — распознанный текст с ПК"),
+    ("micrun", "включить приём с микрофона (такт I2S)"),
+    ("micstop", "выключить приём"),
+    ("micgain N", "усиление 0..6 (x1..x64)"),
+    ("micseq", "счётчики приёма, фаза, усиление, состояние лампы"),
+    ("mic", "один замер уровня (пик, dBFS, rms, размах)"),
+    ("micdma N", "сырые 16-битные слова из DMA-буфера"),
+    ("micstream 0|1", "поток звука на хост (строки M+hex)"),
+    ("led 0|1", "прямая проверка лампы PC13 (odr/idr/moder)"),
+    ("textfont 0|1", "шрифт окна «Экран хоста»: 0 — 14 px, 1 — 18 px"),
+]
+
+BINARY_OPS: list[tuple[str, str]] = [
+    ("0x01 PING", "проверка связи, ответ — кадр с 0x81"),
+    ("0x02 IMG_BEGIN", "u16 w, u16 h — начать картинку"),
+    ("0x03 IMG_DATA", "сырые RGB565 little-endian"),
+    ("0x04 IMG_END", "картинка целиком"),
+    ("0x05 TEXT", "utf-8 текст в окно хоста"),
+    ("0x06 CMD", "utf-8 команда без префикса CMD:"),
+]
+
+
+@app.get("/api/commands")
+async def api_commands() -> dict:
+    return {"ok": True, "text": COMMANDS, "binary": BINARY_OPS}
+
+
+@app.get("/api/config")
+async def api_config() -> dict:
+    return {"ok": True, "values": read_config(),
+            "editable": {k: {"label": v[0], "kind": v[1], "options": v[2]}
+                         for k, v in CFG_EDITABLE.items()}}
+
+
+@app.post("/api/config")
+async def api_config_set(body: CfgBody) -> dict:
+    write_config(body.name, body.value)
+    return {"ok": True, "values": read_config()}
+
+
+@app.post("/api/build")
+async def api_build() -> dict:
+    return await sup("POST", "/api/build", {}, timeout=600)
+
+
+@app.post("/api/flash")
+async def api_flash() -> dict:
+    return await sup("POST", "/api/flash",
+                     {"build": True, "verify": True, "reset": True}, timeout=600)
+
+
+@app.post("/api/reset")
+async def api_reset() -> dict:
+    r = await sup("POST", "/api/stlink/reset", {}, timeout=60)
+    # после сброса плата переподключается — дадим ей время
+    time.sleep(1.5)
+    return r
+
+
+# --------------------------------------------------------------------------- #
+# камера
+# --------------------------------------------------------------------------- #
+@app.post("/api/snapshot")
+async def api_snapshot() -> dict:
+    r = await sup("POST", "/api/camera/grab", {"frames": 8}, timeout=60)
+    if not r.get("ok"):
+        return r
+    return {"ok": True, "name": Path(r["path"]).name, "bytes": r.get("bytes")}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="веб-интерфейс платы")
+    ap.add_argument("--port", type=int, default=8077)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--reload", action="store_true")
+    a = ap.parse_args()
+    uvicorn.run("app:app" if a.reload else app, host=a.host, port=a.port,
+                reload=a.reload, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

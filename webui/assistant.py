@@ -1,0 +1,828 @@
+"""Ассистент: поток с микрофона платы → распознавание Vosk → текст в GUI.
+
+Работает внутри веб-интерфейса: отдельная задача asyncio тянет поток
+(`CMD:micstream`) через супервизор, приводит частоту к 16 кГц и отдаёт блоки
+в Vosk. Наружу отдаёт состояние: распознанные фразы, недописанная фраза,
+уровень, счётчики.
+
+Ресурсы (замерено 2026-12-02): поток ~84 КБ/с по USB CDC, модель
+vosk-model-small-ru-0.22 — 88 МБ на диске, распознавание в 4–5 раз быстрее
+реального времени на одном ядре.
+"""
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+import queue
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+BOARD_RATE = 16740          # измеренная частота I2S на плате (WS)
+VOSK_RATE = 16000           # что ждёт модель
+LINE_RE = re.compile(r"^M((?:[0-9A-Fa-f]{4})+)$")
+
+PROJ = Path(__file__).resolve().parent.parent
+DEFAULT_MODEL = PROJ / "data" / "models" / "vosk-model-small-ru-0.22"
+
+# Команды платы для голосового ввода в чат: (фраза для грамматики, команда).
+# Грамматика Vosk резко повышает точность: модель выбирает только из этого
+# списка, а не из всего русского языка.
+VOICE_CHAT = [
+    (("меню",),                          "CMD:menu"),
+    (("часы",),                          "CMD:clock"),
+    (("куб",),                           "CMD:cube"),
+    (("клавиатура",),                    "CMD:keyboard"),
+    (("калибровка", "калибровка тача"),  "CMD:calib"),
+    (("визуализация звука", "визуализация", "звук"), "CMD:audio"),
+    (("ассистент",),                     "CMD:asr"),
+    (("картинка",),                      "CMD:img"),
+    (("цвета",),                         "CMD:colors"),
+    (("микрофон", "включи микрофон"),     "CMD:micrun"),
+    (("тишина", "выключи микрофон"),      "CMD:micstop"),
+    (("остановись", "стоп"),             "CMD:menu"),
+    (("открыть окно", "открой окно"),    "CMD:text"),
+    (("закрыть окно", "закрой окно"),    "CMD:menu"),
+    (("звук тише",),                     "CMD:micgain 4"),
+    (("звук громче",),                   "CMD:micgain 6"),
+]
+
+# Голосовые команды → команды платы. Сравнение по вхождению слова, потому что
+# Vosk может вернуть «открой часы», «включи часы» и т.п.
+VOICE_CMDS = [
+    (("открыть окно", "открой окно", "окно"), "CMD:text"),
+    (("закрыть окно", "закрой окно"),         "CMD:menu"),
+    (("звук тише", "тише"),                   "CMD:micgain 4"),
+    (("звук громче", "громче"),               "CMD:micgain 6"),
+    (("часы", "время", "часов"),              "CMD:clock"),
+    (("аудио", "звук", "микрофон", "осцилл"), "CMD:audio"),
+    (("меню", "выбор режима", "домой"),       "CMD:menu"),
+    (("куб", "кубик"),                        "CMD:cube"),
+    (("клавиатура", "клавиши"),               "CMD:keyboard"),
+    (("демо", "демонстрация"),                "CMD:demo"),
+    (("картинка", "изображение"),             "CMD:img"),
+    (("стоп", "остановись", "выход"),         "CMD:menu"),
+]
+
+
+def resample(x: np.ndarray, src: int, dst: int) -> np.ndarray:
+    """Линейная интерполяция 16 740 → 16 000 Гц."""
+    if src == dst or len(x) == 0:
+        return x
+    n_out = int(round(len(x) * dst / src))
+    xi = np.arange(n_out) * (src / dst)
+    i0 = np.floor(xi).astype(np.int64)
+    i1 = np.minimum(i0 + 1, len(x) - 1)
+    frac = xi - i0
+    return (x[i0] * (1.0 - frac) + x[i1] * frac).astype(np.int16)
+
+
+def match_command(text: str):
+    """Вернуть (слово, команда) или (None, None)."""
+    low = text.lower()
+    for words, cmd in VOICE_CMDS:
+        for w in words:
+            if w in low:
+                return w, cmd
+    return None, None
+
+
+class Assistant:
+    """Состояние и задача распознавания. Один экземпляр на процесс."""
+
+    def __init__(self, sup, port: str, baud: int, model_path: Path = DEFAULT_MODEL):
+        self._sup = sup                 # async функция (method, path, body)
+        self._port = port
+        self._baud = baud
+        # состояние ФВЧ (постоянная составляющая входа)
+        self._dc_x1 = 0.0
+        self._dc_y1 = 0.0
+        self._wav = None                 # запись того, что идёт в Vosk
+        self.record_path = ""
+        self.paused = False              # пауза: поток идёт, в Vosk не отдаём
+        self._prestarted = False         # поток включён до загрузки модели
+        self._ready_logged = False       # отметка «готов» в лог (один раз)
+        self.started_at = 0.0            # когда запустили (для сторожа [ASR] on)
+        self._silent_since = 0.0         # с какого момента в потоке тишина
+        self._dma_ht = -1                # последний HT из CMD:micseq
+        self._dma_same = 0               # сколько раз HT не менялся
+        self._dma_check = 0.0            # когда последний раз спрашивали micseq
+        self._recover_left = 3           # сколько раз пробовать перезапуск приёма
+        # Усиление перед Vosk по умолчанию ВЫКЛЮЧЕНО: уровень задаёт плата
+        # (CMD:micgain). Включать осмысленно, если с платы приходит тихо —
+        # тогда 4 (x4) заметно помогает на коротких словах.
+        self.vosk_gain = 1
+        # Как в BPI: очередь звука и выделенный поток распознавания.
+        # Блоки кладёт asyncio-цикл (_run), забирает один рабочий поток —
+        # без переключений пула потоков и с предсказуемой задержкой.
+        self._audio_q: "queue.Queue" = queue.Queue(maxsize=50)
+        self._worker = None
+        self._shutdown = threading.Event()
+        # Прогрев не нужен: поток включается ДО загрузки модели и успевает
+        # устояться, пока она грузится (проверено: прогрев съедал первые числа).
+        self._warmup_blocks = 0
+        self._warmup_left = self._warmup_blocks
+        self._model_path = Path(model_path)
+        self.model_name = Path(model_path).name
+
+        self._task = None
+        self._model = None
+        self._rec = None
+        # Vosk — C-библиотека. Если освободить распознаватель, пока рабочий
+        # поток ещё в нём, процесс падает без трассировки. Поэтому старые
+        # распознаватели не выбрасываем (их немного) и зовём C только под замком.
+        self._retired = []
+        self._lock = threading.Lock()
+
+        self.running = False
+        self.paused = False
+        self.loading = False
+        self.error = ""
+        self.partial = ""
+        self.phrases = []               # [{"text":..., "t":..., "cmd":...}]
+        self.level = 0                  # rms последнего блока
+        self.seconds = 0.0              # сколько звука обработано
+        self.blocks = 0
+        self.rearms = 0
+        self.dropped = 0                # блоков потеряно (не успели забрать)
+        self.gain = 5
+        self.cmds_on = False     # команды платы по умолчанию выключены
+        self.grammar = None       # список фраз для грамматики Vosk
+        self.voice_cmds = []      # распознанные команды для ввода в чат
+        self.voice_chat = False   # режим грамматики (команды в чат)
+        self.phrases_grammar: list[str] = []   # готовый список фраз для грамматики
+        self.clipboard = False    # копировать распознанное в буфер обмена
+        self.clip_ok = 0          # сколько раз удалось скопировать
+        self._outbox = []        # что отправить плате (из _feed нельзя звать asyncio)
+        self.screen = 2          # 0 — не трогать, 1 — визуализация, 2 — текст
+
+    # ------------------------------------------------------------------
+    def state(self) -> dict:
+        return {
+            "running": self.running,
+            "loading": self.loading,
+            "error": self.error,
+            "partial": self.partial,
+            "phrases": self.phrases[-40:],
+            "level": int(self.level),
+            "seconds": round(self.seconds, 2),
+            "blocks": self.blocks,
+            "rearms": self.rearms,
+            "paused": self.paused,
+            "worker": bool(self._worker is not None and self._worker.is_alive()),
+            # «готов» = модель загружена и с платы уже идут блоки: только с
+            # этого момента распознавание реально слышит (а не «загрузилось»)
+            "ready": bool(self.running and not self.loading
+                          and self.blocks >= 3),
+            "dropped": self.dropped,
+            "gain": self.gain,
+            "cmds_on": self.cmds_on,
+            "grammar": bool(self.grammar),
+            "clipboard": self.clipboard,
+            "clip_ok": self.clip_ok,
+            "voice_cmds": self.voice_cmds[-20:],
+            "screen": self.screen,
+            "rate": BOARD_RATE,
+            "model": self._model_path.name,   # что реально загружено
+        }
+
+    # ------------------------------------------------------------------
+    def _load_model(self):
+        """Грузим модель один раз (4–5 с) — в отдельном потоке."""
+        if self._model is not None:
+            return
+        import vosk
+        vosk.SetLogLevel(-1)
+        self._model = vosk.Model(str(self._model_path))
+
+    async def set_model(self, name: str) -> dict:
+        """Выбрать модель. Если она отличается от загруженной — сбросить.
+
+        Vosk не умеет менять модель на ходу: старую держим в _retired, пока
+        рабочий поток в неё не зайдёт (иначе падение без трассировки).
+        """
+        path = PROJ / "data" / "models" / name
+        if not path.is_dir():
+            return {"ok": False, "detail": f"нет модели {name}"}
+        self.model_name = name
+        if str(path) != str(self._model_path):
+            self._model_path = path
+            if self._model is not None:
+                self._retired.append(self._model)
+                self._model = None
+        return {"ok": True, "model": name}
+
+    def pause(self) -> dict:
+        """Пауза распознавания: поток с платы идёт, но в Vosk не отдаётся."""
+        self.paused = True
+        self.partial = ""
+        return {"ok": True, "paused": True}
+
+    def resume(self) -> dict:
+        """Снять с паузы. Прогрев включается заново: после паузы декодеру
+        нужен чистый старт, иначе теряются первые слова (проверено)."""
+        self.paused = False
+        self._warmup_left = self._warmup_blocks
+        # новый распознаватель: старый контекст (обрывки фраз) не мешает
+        try:
+            import vosk
+            if self._model is not None:
+                if self._rec is not None:
+                    self._retired.append(self._rec)
+                self._rec = vosk.KaldiRecognizer(self._model, VOSK_RATE)
+                self._rec.SetWords(True)      # как в BPI: тайминги слов
+                self._start_worker()          # выделенный поток (как в BPI)
+        except Exception:                                   # noqa: BLE001
+            pass
+        return {"ok": True, "paused": False}
+
+    async def start(self, gain=None, cmds=None, screen=None,
+                    voice_chat=None, clipboard=None, phrases=None,
+                    model=None, record=None) -> dict:
+        """Параметры None — взять текущие настройки (их выставляет GUI)."""
+        if self.running:
+            return {"ok": True, "detail": "уже работает"}
+        if gain is not None:
+            self.gain = max(0, min(int(gain), 6))
+        if cmds is not None:
+            self.cmds_on = bool(cmds)
+        if screen is not None:
+            self.screen = int(screen)
+        if voice_chat is not None:
+            self.voice_chat = bool(voice_chat)
+        if model:
+            await self.set_model(model)
+        if record is not None:
+            self.record_path = str(record) if record else ""
+        if phrases is not None:
+            # грамматика из готового списка фраз: для демо — чтобы Vosk выбирал
+            # только эти фразы и не выдавал «растраты» вместо «раз два три»
+            self.phrases_grammar = [str(p) for p in phrases if str(p).strip()]
+        if clipboard is not None:
+            self.clipboard = bool(clipboard)
+        self.grammar = None
+        self.voice_cmds = []
+        if self.phrases_grammar:
+            self.grammar = ["[unk]", *self.phrases_grammar]
+        elif self.voice_chat:
+            phrases = ["[unk]"]
+            for words, _cmd in VOICE_CHAT:
+                phrases.extend(words)
+            self.grammar = phrases
+        self.error = ""
+        self.partial = ""
+        self.phrases = []
+        self.level = 0
+        self.seconds = 0.0
+        self.blocks = 0
+        self.rearms = 0
+        self.dropped = 0
+
+        self.loading = True
+        self._ready_logged = False
+        import time as _t
+        self.started_at = _t.time()
+        self._silent_since = _t.time()   # отсчёт тишины начинаем с запуска
+        self._recover_left = 3
+        # запись того, что идёт в распознавание (для отладки провалов)
+        try:
+            if self.record_path:
+                import wave as _wave
+                Path(os.path.dirname(self.record_path)).mkdir(parents=True, exist_ok=True)
+                self._wav = _wave.open(self.record_path, "wb")
+                self._wav.setnchannels(1); self._wav.setsampwidth(2)
+                self._wav.setframerate(VOSK_RATE)
+        except Exception:                              # noqa: BLE001
+            self._wav = None
+        # ВАЖНО: включаем поток с платы сразу, ещё до загрузки модели.
+        # У BPI распознавание живое через 2-3 с; у нас поток стартовал только
+        # после загрузки, и первые слова терялись (замер: на числе «1» было
+        # «звука 0.0 с, блоков 0»). Пока грузится модель (до 40 с) звук уже идёт.
+        try:
+            await self._sup("POST", "/api/uart/write",
+                            {"port": self._port, "baud": self._baud,
+                             "text": "CMD:micstop\n"
+                                     f"CMD:micrun\nCMD:micgain {self.gain}\n"
+                                     f"CMD:micstream 1\n"}, timeout=20)
+            self._prestarted = True
+        except Exception:                                # noqa: BLE001
+            self._prestarted = False
+        try:
+            await asyncio.to_thread(self._load_model)
+            import vosk
+            if self._rec is not None:
+                self._retired.append(self._rec)   # не даём освободить
+            if self.grammar:
+                self._rec = vosk.KaldiRecognizer(self._model, VOSK_RATE,
+                                                 json.dumps(self.grammar, ensure_ascii=False))
+                self._start_worker()          # выделенный поток (как в BPI)
+            else:
+                self._rec = vosk.KaldiRecognizer(self._model, VOSK_RATE)
+                self._rec.SetWords(True)      # как в BPI: тайминги слов
+                self._start_worker()          # выделенный поток (как в BPI)
+        except Exception as e:                       # noqa: BLE001
+            self.loading = False
+            self.error = f"модель не загрузилась: {e}"
+            return {"ok": False, "detail": self.error}
+        self.loading = False
+
+        # Что показать на экране платы:
+        #   1 — визуализацию (красиво, но отрисовка отнимает поток:
+        #       при 25 кадрах/с он падает до 6 половин/с из 261);
+        #   2 — распознанный текст (дёшево: текст перерисовывается редко).
+        try:
+            if self.screen == 1:
+                await self._sup("POST", "/api/uart/write",
+                                {"port": self._port, "baud": self._baud,
+                                 "text": "CMD:audio\nCMD:audioviz 3\n"
+                                         "CMD:audioperiod 300\n"}, timeout=10)
+            elif self.screen == 2:
+                await self._sup("POST", "/api/uart/write",
+                                {"port": self._port, "baud": self._baud,
+                                 "text": "CMD:asr\n"}, timeout=10)
+        except Exception:                                 # noqa: BLE001
+            pass
+
+        self.running = True
+        self._task = asyncio.create_task(self._run())
+        return {"ok": True, "gain": self.gain, "screen": self.screen}
+
+    async def stop(self, close_screen: bool = False) -> dict:
+        """Остановить распознавание.
+
+        close_screen=False — экран платы не трогаем (остановка по её же
+        команде, перезапуск и т.п.). close_screen=True — вернуть плату в меню
+        (когда «Стоп» нажали в GUI)."""
+        self.running = False
+        self.paused = False
+        self._stop_worker()
+        try:
+            if self._wav is not None:
+                self._wav.close()
+        except Exception:                              # noqa: BLE001
+            pass
+        self._wav = None
+        t = self._task
+        self._task = None
+        if t:
+            t.cancel()
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):   # noqa: BLE001
+                pass
+        try:
+            # вернуть плату в меню (если экран включали мы)
+            # Гасим и приём (такт I2S): микрофон должен работать только в
+            # режиме ассистента, а не висеть включённым в фоне.
+            text = "CMD:micstream 0\nCMD:micstop\n"
+            if close_screen:
+                text += "CMD:menu\n"
+            await self._sup("POST", "/api/uart/write",
+                            {"port": self._port, "baud": self._baud,
+                             "text": text}, timeout=10)
+        except Exception:                                   # noqa: BLE001
+            pass
+        return {"ok": True}
+
+    # ------------------------------------------------------------------
+    def _highpass(self, x: np.ndarray) -> np.ndarray:
+        """Убрать постоянную составляющую и инфраниз (одно-полюсный ФВЧ).
+
+        У INMP441 большой DC-офсет: на спектрограммах видна сплошная яркая
+        полоса внизу. Она не несёт речи, но съедает динамический диапазон и
+        мешает Vosk. R=0.995 при 16 кГц — срез около 13 Гц.
+        """
+        x = x.astype(np.float32)
+        y = np.empty_like(x)
+        x1, y1 = self._dc_x1, self._dc_y1
+        for i in range(len(x)):
+            y[i] = x[i] - x1 + 0.995 * y1
+            x1 = x[i]
+            y1 = y[i]
+        self._dc_x1, self._dc_y1 = x1, y1
+        return np.clip(y, -32768, 32767).astype(np.int16)
+
+    def _write_wav(self, pcm16: np.ndarray) -> None:
+        """Дописать блок в WAV (если включена запись)."""
+        if self._wav is None or not self.record_path:
+            return
+        self._wav.writeframes(pcm16.tobytes())
+
+    def _worker_loop(self) -> None:
+        """Выделенный поток: берёт блоки из очереди и отдаёт их в Vosk."""
+        while not self._shutdown.is_set():
+            try:
+                block = self._audio_q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if block is None:
+                break
+            try:
+                self._feed(block)
+            except Exception:                          # noqa: BLE001
+                continue
+
+    def _start_worker(self) -> None:
+        if self._worker is not None and self._worker.is_alive():
+            return
+        self._shutdown.clear()
+        self._worker = threading.Thread(target=self._worker_loop,
+                                        name="VoskWorker", daemon=True)
+        self._worker.start()
+
+    def _stop_worker(self) -> None:
+        self._shutdown.set()
+        # очередь общая на процесс: старые блоки не должны копиться
+        try:
+            while True:
+                self._audio_q.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            self._audio_q.put_nowait(None)
+        except queue.Full:
+            pass
+        w = self._worker
+        self._worker = None
+        if w is not None and w.is_alive():
+            w.join(timeout=1.0)
+
+    def _feed(self, pcm16: np.ndarray) -> None:
+        """Отдать блок в Vosk (вызывается в отдельном потоке)."""
+        rec = self._rec
+        if rec is None or len(pcm16) == 0:
+            return
+        # Усиление перед распознаванием: с платы звук тихий (речь ~5-10 тыс
+        # при шуме ~600), и Vosk теряет короткие слова. На той же записи
+        # усиление x4 вернуло потерянные числа — это не фильтр, а уровень.
+        if self.vosk_gain > 1:
+            pcm16 = np.clip(pcm16.astype(np.int32) * self.vosk_gain,
+                            -32768, 32767).astype(np.int16)
+        self._write_wav(pcm16)
+        try:
+            with self._lock:          # C-библиотека не любит параллельных вызовов
+                done = rec.AcceptWaveform(pcm16.tobytes())
+                if done:
+                    res = json.loads(rec.Result())
+                else:
+                    res = None
+                    part = json.loads(rec.PartialResult()).get("partial", "")
+        except Exception:             # noqa: BLE001
+            return
+        if done:
+            text = ((res or {}).get("text") or "").strip()
+            if text:
+                self._add_phrase(text)
+        else:
+            self.partial = part
+
+    def _voice_to_cmd(self, text: str):
+        """Фраза → команда платы (по грамматике)."""
+        low = text.lower().strip()
+        for words, cmd in VOICE_CHAT:
+            for w in words:
+                if w in low:
+                    return w, cmd
+        return None, None
+
+    def _to_clipboard(self, text: str) -> None:
+        """Положить распознанное в буфер обмена ПК (wl-copy).
+
+        Вызывается из рабочего потока распознавания. В окно чата харнесса
+        вставка делается через буфер: пользователь жмёт Ctrl+V (автоввод
+        клавиш невозможен — xdotool/wtype в системе нет)."""
+        try:
+            p = subprocess.Popen(["wl-copy"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p.communicate(text.encode("utf-8"), timeout=3)
+            self.clip_ok += 1
+        except Exception:                        # noqa: BLE001
+            pass
+
+    def _add_phrase(self, text: str) -> None:
+        word, cmd = (None, None)
+        if self.cmds_on:
+            word, cmd = match_command(text)
+        self.phrases.append({"text": text, "t": time.strftime("%H:%M:%S"),
+                             "cmd": cmd})
+        if self.clipboard and text:
+            self._to_clipboard(text)
+        if self.voice_chat:
+            w, vc = self._voice_to_cmd(text)
+            if vc:
+                self.voice_cmds.append({"text": text, "cmd": vc,
+                                        "t": time.strftime("%H:%M:%S")})
+        self.partial = ""
+        # _feed вызывается в отдельном потоке: здесь только складываем в
+        # очередь, отправляет цикл _run (иначе «no running event loop»).
+        if self.screen == 2:
+            self._outbox.append(text)
+        if cmd:
+            self._outbox.append(cmd)
+
+    # ------------------------------------------------------------------
+    async def _run(self) -> None:
+        buf = []
+        pend = ""
+        tail = ""       # хвост текста: маркер [ASR] off может разрезаться
+        last_data = time.time()   # когда последний раз приходили отсчёты
+        try:
+            await self._sup("POST", "/api/uart/write",
+                            {"port": self._port, "baud": self._baud,
+                             "text": "CMD:micstop\n"
+                                     f"CMD:micrun\nCMD:micgain {self.gain}\n"
+                                     f"CMD:micstream 1\n"}, timeout=20)
+            # поток уже был поднят до загрузки модели — он «тёплый»
+            self._warmup_left = 0 if self._prestarted else self._warmup_blocks
+            self._prestarted = False
+            mark = (await self._sup("POST", "/api/uart/pull",
+                                    {"port": self._port, "baud": self._baud,
+                                     "from": 10 ** 9}, timeout=20))["to"]
+            self._start_worker()          # выделенный поток распознавания
+
+            while self.running:
+                r = await self._sup("POST", "/api/uart/pull",
+                                    {"port": self._port, "baud": self._baud,
+                                     "from": mark}, timeout=20)
+                mark = r.get("to", mark)
+                raw = r.get("text") or ""
+                # Плата сообщает, что экран ассистента закрыт. Ловим сами:
+                # сторож лога не успевает — пока идёт поток (84 КБ/с), кольцо
+                # лога переполняется, и опрос раз в секунду теряет маркер.
+                tail = (tail + raw)[-64:]
+                if "[ASR] off" in tail:
+                    break
+                chunk = pend + raw.replace("\r", "")
+                *lines, pend = chunk.split("\n")
+                # Зависание DMA: HT в CMD:micseq перестаёт расти, а поток
+                # продолжает слать один и тот же буфер (уровень «есть», речи нет).
+                # Уровень это не ловит — проверяем счётчик.
+                if time.time() - self._dma_check > 2.0:
+                    self._dma_check = time.time()
+                    try:
+                        await self._sup("POST", "/api/uart/write",
+                                        {"port": self._port, "baud": self._baud,
+                                         "text": "CMD:micseq\n"}, timeout=10)
+                    except Exception:                   # noqa: BLE001
+                        pass
+                for mm in re.finditer(r"HT=(\d+)", raw):
+                    ht = int(mm.group(1))
+                    if ht == self._dma_ht:
+                        self._dma_same += 1
+                    else:
+                        self._dma_same = 0
+                        self._dma_ht = ht
+                    if self._dma_same >= 2 and self._recover_left > 0:
+                        self._dma_same = 0
+                        self._recover_left -= 1
+                        await self._sup("POST", "/api/uart/write",
+                                        {"port": self._port, "baud": self._baud,
+                                         "text": "CMD:micstop\nCMD:micrun\n"
+                                                 f"CMD:micgain {self.gain}\n"
+                                                 "CMD:micstream 1\n"}, timeout=20)
+                        print("[asr] DMA стоит (HT не растёт) — перезапускаю приём")
+                got_samples = False
+                for ln in lines:
+                    m = LINE_RE.match(ln.strip())
+                    if not m:
+                        continue
+                    hx = m.group(1)
+                    for i in range(0, len(hx), 4):
+                        v = int(hx[i:i + 4], 16)
+                        buf.append(v - 0x10000 if v & 0x8000 else v)
+                    got_samples = True
+                # «Данные идут» считаем только по отсчётам: плата постоянно
+                # сыплет [PERF]-строками, и по ним сторож потока не срабатывал.
+                if got_samples:
+                    last_data = time.time()
+                    # Блоки идут, но в них тишина: такт микрофона на плате не
+                    # поднялся (бывает при старте) — перезапускаем приём.
+                    if self.level < 5 and time.time() - self._silent_since > 3.0 \
+                            and self._recover_left > 0:
+                        self._recover_left -= 1
+                        await self._sup("POST", "/api/uart/write",
+                                        {"port": self._port, "baud": self._baud,
+                                         "text": "CMD:micstop\nCMD:micrun\n"
+                                                 f"CMD:micgain {self.gain}\n"
+                                                 "CMD:micstream 1\n"}, timeout=20)
+                        self._silent_since = time.time()
+                        print("[asr] поток тихий — перезапускаю приём на плате")
+                    elif self.level >= 5:
+                        self._silent_since = time.time()
+
+                # отдаём блоками по ~200 мс звука
+                if len(buf) >= 4096:
+                    block = np.array(buf[:4096], dtype=np.int16)
+                    del buf[:4096]
+                    x16 = resample(block, BOARD_RATE, VOSK_RATE)
+                    self.level = float(np.sqrt(np.mean(block.astype(np.float32) ** 2)))
+                    self.seconds += len(block) / BOARD_RATE
+                    self.blocks += 1
+                    if not self._ready_logged and self.running \
+                            and not self.loading and self.blocks >= 3:
+                        self._ready_logged = True
+                        print(f"[asr] готов к распознаванию: "
+                              f"{self.seconds:.1f} с звука, {self.blocks} блоков")
+                    if self.paused:
+                        self.dropped += 1      # на паузе просто выбрасываем
+                    elif self._warmup_left > 0:
+                        # Начало потока — мусор: плата только подняла DMA, фаза
+                        # не установилась. Эти блоки не отдаём в Vosk, иначе
+                        # теряется первая фраза (проверено на повторах).
+                        self._warmup_left -= 1
+                        self.dropped += 1
+                    else:
+                        try:
+                            self._audio_q.put_nowait(x16)   # забирает поток
+                        except queue.Full:
+                            self.dropped += 1               # не копим задержку
+
+                # отправить накопленное плате (фразы/команды)
+                while self._outbox:
+                    line = self._outbox.pop(0)
+                    try:
+                        await self._sup("POST", "/api/uart/write",
+                                        {"port": self._port, "baud": self._baud,
+                                         "text": line + "\n"}, timeout=10)
+                    except Exception:                 # noqa: BLE001
+                        pass
+                # Поток пропал (например, плату перезагрузили) — приём на ней
+                # сброшен, а мы продолжаем ждать. Перевзводим командами.
+                if time.time() - last_data > 3.0:
+                    try:
+                        await self._sup("POST", "/api/uart/write",
+                                        {"port": self._port, "baud": self._baud,
+                                         "text": f"CMD:micrun\nCMD:micgain {self.gain}\n"
+                                                 f"CMD:micstream 1\n"}, timeout=10)
+                        self.rearms += 1
+                        self._warmup_left = self._warmup_blocks   # поток поднялся заново
+                    except Exception:                 # noqa: BLE001
+                        pass
+                    last_data = time.time()
+
+                await asyncio.sleep(0.002)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                              # noqa: BLE001
+            self.error = f"поток прервался: {e}"
+        finally:
+            self.running = False
+        self.paused = False
+
+
+class LiveSink:
+    """Поток с платы → виртуальный аудиовход ПК (pacat).
+
+    Даёт «обычный микрофон» любой программе: после запуска звук платы виден
+    в источнике <sink>.monitor (например, dsh_mic.monitor).
+    """
+
+    def __init__(self, sup, port: str, baud: int, sink: str = "dsh_mic"):
+        self._sup = sup
+        self._port = port
+        self._baud = baud
+        self.sink = sink
+        self.running = False
+        self.paused = False
+        self.error = ""
+        self.seconds = 0.0
+        self.level = 0
+        self.gain = 5
+        self._task = None
+        self._proc = None
+
+    def state(self) -> dict:
+        return {"running": self.running, "error": self.error,
+                "seconds": round(self.seconds, 2), "level": int(self.level),
+                "gain": self.gain, "sink": self.sink,
+                "source": f"{self.sink}.monitor"}
+
+    async def start(self, gain: int = 5) -> dict:
+        if self.running:
+            return {"ok": True, "detail": "уже идёт"}
+        self.gain = max(0, min(int(gain), 6))
+        self.error = ""
+        self.seconds = 0.0
+        try:
+            self._proc = await asyncio.create_subprocess_exec(
+                "pacat", "--playback", f"--rate={VOSK_RATE}", "--channels=1",
+                "--format=s16le", f"--device={self.sink}",
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL)
+        except Exception as e:                        # noqa: BLE001
+            self.error = f"pacat не запустился: {e}"
+            return {"ok": False, "detail": self.error}
+        self.running = True
+        self._task = asyncio.create_task(self._run())
+        return {"ok": True, "sink": self.sink, "source": f"{self.sink}.monitor"}
+
+    async def stop(self) -> dict:
+        self.running = False
+        self.paused = False
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):   # noqa: BLE001
+                pass
+            self._task = None
+        if self._proc:
+            try:
+                self._proc.stdin.close()
+            except Exception:                             # noqa: BLE001
+                pass
+            try:
+                self._proc.terminate()
+            except Exception:                             # noqa: BLE001
+                pass
+            self._proc = None
+        try:
+            await self._sup("POST", "/api/uart/write",
+                            {"port": self._port, "baud": self._baud,
+                             "text": "CMD:micstream 0\n"}, timeout=10)
+        except Exception:                                 # noqa: BLE001
+            pass
+        return {"ok": True}
+
+    async def _run(self) -> None:
+        buf = []
+        pend = ""
+        tail = ""       # хвост текста: маркер [ASR] off может разрезаться
+        last_data = time.time()   # когда последний раз приходили отсчёты
+        try:
+            await self._sup("POST", "/api/uart/write",
+                            {"port": self._port, "baud": self._baud,
+                             "text": "CMD:micstop\n"
+                                     f"CMD:micrun\nCMD:micgain {self.gain}\n"
+                                     f"CMD:micstream 1\n"}, timeout=20)
+            # поток уже был поднят до загрузки модели — он «тёплый»
+            self._warmup_left = 0 if self._prestarted else self._warmup_blocks
+            self._prestarted = False
+            mark = (await self._sup("POST", "/api/uart/pull",
+                                    {"port": self._port, "baud": self._baud,
+                                     "from": 10 ** 9}, timeout=20))["to"]
+
+            while self.running:
+                r = await self._sup("POST", "/api/uart/pull",
+                                    {"port": self._port, "baud": self._baud,
+                                     "from": mark}, timeout=20)
+                mark = r.get("to", mark)
+                raw = r.get("text") or ""
+                # Плата сообщает, что экран ассистента закрыт. Ловим сами:
+                # сторож лога не успевает — пока идёт поток (84 КБ/с), кольцо
+                # лога переполняется, и опрос раз в секунду теряет маркер.
+                tail = (tail + raw)[-64:]
+                if "[ASR] off" in tail:
+                    break
+                chunk = pend + raw.replace("\r", "")
+                *lines, pend = chunk.split("\n")
+                got_samples = False
+                for ln in lines:
+                    m = LINE_RE.match(ln.strip())
+                    if not m:
+                        continue
+                    hx = m.group(1)
+                    for i in range(0, len(hx), 4):
+                        v = int(hx[i:i + 4], 16)
+                        buf.append(v - 0x10000 if v & 0x8000 else v)
+                    got_samples = True
+                # «Данные идут» считаем только по отсчётам: плата постоянно
+                # сыплет [PERF]-строками, и по ним сторож потока не срабатывал.
+                if got_samples:
+                    last_data = time.time()
+                if len(buf) >= 4096:
+                    block = np.array(buf[:4096], dtype=np.int16)
+                    del buf[:4096]
+                    self.level = float(np.sqrt(np.mean(block.astype(np.float32) ** 2)))
+                    self.seconds += len(block) / BOARD_RATE
+                    x16 = resample(block, BOARD_RATE, VOSK_RATE)
+                    if self._proc and self._proc.stdin:
+                        self._proc.stdin.write(x16.tobytes())
+                        await self._proc.stdin.drain()
+                # Поток пропал (например, плату перезагрузили) — приём на ней
+                # сброшен, а мы продолжаем ждать. Перевзводим командами.
+                if time.time() - last_data > 3.0:
+                    try:
+                        await self._sup("POST", "/api/uart/write",
+                                        {"port": self._port, "baud": self._baud,
+                                         "text": f"CMD:micrun\nCMD:micgain {self.gain}\n"
+                                                 f"CMD:micstream 1\n"}, timeout=10)
+                        self.rearms += 1
+                        self._warmup_left = self._warmup_blocks   # поток поднялся заново
+                    except Exception:                 # noqa: BLE001
+                        pass
+                    last_data = time.time()
+
+                await asyncio.sleep(0.002)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                        # noqa: BLE001
+            self.error = f"поток прервался: {e}"
+        finally:
+            self.running = False
+        self.paused = False

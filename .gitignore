@@ -1,0 +1,38 @@
+# === окружение и кэш ===
+.venv/
+.espressif/
+__pycache__/
+*.py[co]
+.pytest_cache/
+
+# === секреты ===
+.secrets/
+tts/.secrets/
+*.env
+!*.env.example
+
+# === данные: модели, записи, видео, кадры ===
+data/models/
+data/video/
+data/tmp/
+data/mic/
+data/camera/
+data/logic/
+
+# === логи и служебные файлы ===
+webui/logs/
+webui/run/
+supervisor/logs/
+supervisor/run/
+supervisor/data/
+*.log
+*.pid
+
+# === ESP-IDF ===
+build/
+managed_components/
+dependencies.lock
+sdkconfig.old
+
+# === внутренние заметки агентов ===
+09_agent_skills_*/

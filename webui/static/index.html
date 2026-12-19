@@ -1,0 +1,1199 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Плата STM32F411 · ILI9341 · LVGL</title>
+<style>
+  /* Тёмная тема lichess.org: коричнево-чёрный фон, зелёный акцент */
+  :root{
+    --bg:#161512; --panel:#262421; --panel2:#2e2b28; --line:#403d39; --line2:#332f2c;
+    --fg:#d6d3cc; --dim:#8b8987; --green:#629924; --green-d:#4d7a1c; --green-l:#243019;
+    --red:#c0392b; --amber:#d59100; --link:#8ab73f;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:14px/1.45 "Noto Sans","Segoe UI",system-ui,sans-serif}
+  a{color:var(--link)}
+  header{display:flex;align-items:center;gap:12px;padding:10px 18px;background:var(--panel);
+         border-bottom:1px solid var(--line);flex-wrap:wrap;position:sticky;top:0;z-index:20}
+  header h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.2px}
+  header h1 span{color:var(--green);font-weight:800}
+  .pills{display:flex;gap:6px;flex-wrap:wrap}
+  .pill{padding:3px 9px;border-radius:3px;background:var(--panel2);border:1px solid var(--line);
+        font-size:12px;color:var(--dim);white-space:nowrap}
+  .pill.ok{background:var(--green-l);border-color:#3d5223;color:#9fc45f}
+  .pill.err{background:#33201d;border-color:#5a2b25;color:#e08b7d}
+  .pill b{color:inherit;font-weight:700}
+  .spacer{flex:1}
+  button{background:var(--green);color:#fff;border:0;border-radius:3px;padding:7px 12px;
+         font:600 13px "Noto Sans",system-ui,sans-serif;cursor:pointer}
+  button:hover{background:var(--green-d)}
+  button:disabled{background:#3a3733;color:#6f6b66;cursor:default}
+  button.ghost{background:var(--panel2);color:var(--fg);border:1px solid var(--line)}
+  button.ghost:hover{background:var(--panel2)}
+  button.danger{background:var(--red)}
+  button.small{padding:4px 8px;font-size:12px}
+  .tabs{display:flex;gap:0;background:var(--panel);border-bottom:1px solid var(--line);padding:0 10px}
+  .tab{background:none;border:0;border-bottom:3px solid transparent;color:var(--dim);
+       padding:11px 16px;font:600 13px "Noto Sans";cursor:pointer;border-radius:0}
+  .tab:hover{color:var(--fg);background:var(--panel2)}
+  .tab.active{color:var(--fg);border-bottom-color:var(--green)}
+  main{padding:14px 18px 40px;max-width:1240px;margin:0 auto}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  /* У элементов грида по умолчанию min-width:auto — длинная неразрывная
+     строка (например счётчики с nowrap) растягивает колонку и вёрстка
+     прыгает по ширине. Запрещаем. */
+  .grid > *{min-width:0}
+  #asr-log,#asr-lines,#asr-partial{min-width:0;overflow-wrap:anywhere}
+  .grid.three{grid-template-columns:1fr 1fr 1fr}
+  @media(max-width:900px){.grid,.grid.three{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:12px 14px}
+  .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--dim);
+           margin:0 0 10px;font-weight:700}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .row.tight{gap:6px}
+  textarea{background:var(--panel);border:1px solid var(--line);border-radius:3px;
+       padding:8px 9px;font:13px ui-monospace,monospace;color:var(--fg);width:100%;
+       resize:vertical;box-sizing:border-box;min-height:70px}
+  textarea:focus{outline:2px solid #4d7a1c;border-color:var(--green)}
+  input[type=text],input[type=number],select{background:var(--panel);border:1px solid var(--line);
+       border-radius:3px;padding:7px 9px;font:13px "Noto Sans";color:var(--fg);min-width:0}
+  input[type=text]:focus,select:focus{outline:2px solid #4d7a1c;border-color:var(--green)}
+  #cmd{flex:1}
+  #log,#buildlog{background:#100f0e;color:#c8c4bc;border-radius:3px;padding:9px 11px;
+       font:12px/1.5 ui-monospace,"Cascadia Mono",Consolas,monospace;height:280px;overflow:auto;
+       white-space:pre-wrap;word-break:break-word}
+  #buildlog{height:170px}
+  .quick{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .thumb{width:100%;max-height:300px;object-fit:contain;border:1px solid var(--line);
+       border-radius:3px;background:#100f0e;display:block}
+  .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;
+           max-height:330px;overflow:auto;padding:2px}
+  .gallery figure{margin:0;cursor:pointer;border:2px solid transparent;border-radius:4px;padding:2px}
+  .gallery figure:hover{border-color:#4d7a1c}
+  .gallery figure.sel{border-color:var(--green);background:var(--green-l)}
+  .gallery figcaption{font-size:11px;color:var(--dim);text-align:center;padding-top:3px;
+                      overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .field{display:grid;grid-template-columns:1fr 150px;gap:8px;align-items:center;
+         padding:7px 0;border-bottom:1px solid var(--line2)}
+  .field:last-child{border-bottom:0}
+  .field label{font-size:13px}
+  .field small{display:block;color:var(--dim);font-size:11px}
+  .hidden{display:none}
+  #prev{max-height:300px;object-fit:contain}
+  .md h1,.md h2,.md h3{color:var(--fg);margin:1.1em 0 .5em;line-height:1.25}
+  .md h1{font-size:21px;border-bottom:1px solid var(--line);padding-bottom:6px}
+  .md h2{font-size:17px}
+  .md h3{font-size:14px;text-transform:none;letter-spacing:0}
+  .md p,.md li{font-size:13.5px}
+  .md code{background:#100f0e;border:1px solid var(--line2);border-radius:3px;
+           padding:1px 5px;font:12px ui-monospace,Consolas,monospace}
+  .md pre{background:#100f0e;border:1px solid var(--line2);border-radius:3px;padding:10px;
+          overflow:auto}
+  .md pre code{border:0;background:none;padding:0}
+  .md table{border-collapse:collapse;margin:8px 0;font-size:13px;width:100%}
+  .md th,.md td{border:1px solid var(--line);padding:5px 8px;text-align:left}
+  .md th{background:var(--panel2);color:var(--dim);font-weight:600}
+  .md img{max-width:100%;border:1px solid var(--line);border-radius:3px;margin:6px 0}
+  .md blockquote{border-left:3px solid var(--green);margin:8px 0;padding:2px 12px;color:var(--dim)}
+  .md a{color:var(--link)}
+  .md hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+  .big{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+  .muted{color:var(--dim);font-size:12px}
+  .shot{width:100%;border:1px solid var(--line);border-radius:3px;background:#000}
+  table.kv{width:100%;border-collapse:collapse;font-size:13px}
+  table.kv td{padding:5px 0;border-bottom:1px solid var(--line2)}
+  table.kv td:first-child{color:var(--dim);width:52%}
+  table.kv td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.meter-bar{height:14px;background:#1d1c1a;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.meter-fill{height:100%;width:0;background:linear-gradient(90deg,#629924,#8ab73f);transition:width .12s linear}
+.meter-fill.hot{background:linear-gradient(90deg,#c9821b,#e0a13a)}
+.meter-fill.clip{background:linear-gradient(90deg,#a3242a,#d23b3b)}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Плата <span>STM32F411</span> · ILI9341 · LVGL 9</h1>
+  <div class="pills">
+    <div class="pill" id="p-sup">супервизор: …</div>
+    <div class="pill" id="p-link">связь: проверяю…</div>
+    <select id="portsel" title="порт платы" style="font-size:12px;padding:3px 6px">
+      <option value="auto">авто</option>
+    </select>
+    <div class="pill" id="p-iface">интерфейс: …</div>
+  </div>
+  <div class="spacer"></div>
+  <button class="ghost small" onclick="resetBoard()">Сброс</button>
+  <button class="small" onclick="flashBoard()">Собрать и прошить</button>
+  <button class="ghost small" onclick="loadState()">Обновить</button>
+</header>
+
+<div class="tabs">
+  <button class="tab active" data-tab="cmd">Консоль</button>
+  <button class="tab" data-tab="ref">Команды</button>
+  <button class="tab" data-tab="readme">README</button>
+  <button class="tab" data-tab="img">Картинка</button>
+  <button class="tab" data-tab="cfg">Конфиг</button>
+  <button class="tab" data-tab="mic">Звук</button>
+  <button class="tab" data-tab="asr">Ассистент</button>
+  <button class="tab" data-tab="cam">Снимок</button>
+</div>
+
+<main>
+  <!-- Команды -->
+  <section id="tab-cmd">
+    <div class="grid">
+      <div class="card">
+        <h2>Команда на плату</h2>
+        <div class="row">
+          <input type="text" id="cmd" placeholder="CMD:clock  или просто текст в окно">
+          <button onclick="sendCmd()">Отправить</button>
+        </div>
+        <div class="row tight" style="margin-top:8px">
+          <label class="muted" style="display:flex;gap:6px;align-items:center">
+            <input type="checkbox" id="ascobs">
+            отправлять бинарным кадром COBS (опкод 0x06)
+          </label>
+          <span class="muted" id="cobsinfo"></span>
+        </div>
+        <div class="quick">
+          <button class="ghost small" onclick="quick('CMD:menu')">Меню</button>
+          <button class="ghost small" onclick="quick('CMD:clock')">Часы</button>
+          <button class="ghost small" onclick="quick('CMD:cube')">Куб</button>
+          <button class="ghost small" onclick="quick('CMD:keyboard')">Клавиатура</button>
+          <button class="ghost small" onclick="quick('CMD:text')">Экран хоста</button>
+          <button class="ghost small" onclick="quick('CMD:calib')">Калибровка</button>
+          <button class="ghost small" onclick="quick('CMD:audio')">Визуализация звука</button>
+          <button class="ghost small" onclick="quick('CMD:asr')">Ассистент (текст)</button>
+          <button class="ghost small" onclick="quick('CMD:calinfo')">Состояние калибровки</button>
+          <button class="ghost small" onclick="quick('CMD:demo')">Демо</button>
+          <button class="ghost small" onclick="quick('CMD:demopause')">Демо-пауза</button>
+          <button class="ghost small" onclick="quick('CMD:demopause 0')">Демо-продолжить</button>
+          <button class="ghost small" onclick="quick('CMD:demorestart')">Демо-заново</button>
+          <button class="ghost small" onclick="quick('CMD:stopdemo')">Демо-стоп</button>
+        </div>
+        <div class="quick">
+          <button class="ghost small" onclick="quickTime()">Время</button>
+          <button class="ghost small" onclick="quickDate()">Дата</button>
+        </div>
+        <p class="muted" id="cmdstat">&nbsp;</p>
+      </div>
+      <div class="card">
+        <h2>Текст на экран платы</h2>
+        <p class="muted">Печатается в окне «Экран хоста» на плате. Каждая строка
+           уходит отдельно; служебные строки <code>CMD:…</code> не вставляйте.</p>
+        <textarea id="host-text" rows="5" placeholder="текст для экрана платы"></textarea>
+        <div class="row tight" style="margin-top:8px">
+          <button onclick="hostSend()">Отправить</button>
+          <button class="ghost" onclick="hostOpen()">Открыть окно</button>
+          <button class="ghost" onclick="hostClear()">Очистить</button>
+          <label class="muted">шрифт
+            <select id="host-font" onchange="hostFont()">
+              <option value="0">14 px</option>
+              <option value="1" selected>18 px (как меню)</option>
+            </select>
+          </label>
+          <span class="muted" id="host-stat"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Лог платы</h2>
+        <div id="log"></div>
+        <div class="row tight" style="margin-top:8px">
+          <button class="ghost small" onclick="toggleLog()" id="btn-log">Пауза</button>
+          <button class="ghost small" onclick="document.getElementById('log').textContent=''">Очистить</button>
+          <span class="muted" id="logstat"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Команды (справочник) -->
+  <section id="tab-ref" class="hidden">
+    <div class="grid">
+      <div class="card">
+        <h2>Текстовые команды</h2>
+        <table class="kv" id="ref-text"></table>
+        <p class="muted">Вводятся строкой с префиксом <code>CMD:</code>, например
+          <code>CMD:clock</code>. Раньше плата отвечала в UART, теперь ответ
+          приходит в тот интерфейс, откуда пришла команда (в USB CDC).</p>
+      </div>
+      <div class="card">
+        <h2>Бинарные кадры (COBS)</h2>
+        <table class="kv" id="ref-bin"></table>
+        <p class="muted">Кадр: <code>0x00 + COBS(payload) + 0x00</code>,
+          payload = <code>[опкод][данные]</code>. Так передаются картинки и
+          PING; текстовые команды тоже можно слать кадром с опкодом 0x06 —
+          для этого в консоли есть галочка.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- README -->
+  <section id="tab-readme" class="hidden">
+    <div class="card">
+      <div id="readme-body" class="md">загрузка…</div>
+    </div>
+  </section>
+
+  <!-- Картинка -->
+  <section id="tab-img" class="hidden">
+    <div class="grid">
+      <div class="card">
+        <h2>Выбранный кадр</h2>
+        <div id="prevbox" class="thumb" style="display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px;min-height:200px">кадр не выбран</div>
+        <img id="prev" class="thumb hidden" alt="предпросмотр">
+        <div class="row" style="margin-top:10px">
+          <button onclick="sendImage()">Отправить на экран</button>
+          <button class="ghost" onclick="sendPlay()">Плейлист из выбранных</button>
+        </div>
+        <div class="row tight" style="margin-top:8px">
+          <label class="muted">повторов</label>
+          <input type="number" id="rounds" value="3" min="1" max="20" style="width:70px">
+          <label class="muted">кусок, Б</label>
+          <input type="number" id="chunk" value="1080" min="64" max="1080" style="width:90px">
+        </div>
+        <p class="muted" id="imgstat">&nbsp;</p>
+        <div class="row" style="margin-top:6px">
+          <input type="file" id="file" accept="image/*" class="hidden">
+          <button class="ghost small" onclick="document.getElementById('file').click()">Загрузить файл…</button>
+          <button class="ghost small" onclick="sendTest()">Тестовый узор</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Картинки проекта <span class="muted" id="imgcount"></span></h2>
+        <div class="gallery" id="gallery"></div>
+        <p class="muted">Клик — выбрать и показать, Ctrl+клик — добавить в плейлист.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Конфиг -->
+  <section id="tab-cfg" class="hidden">
+    <div class="grid">
+      <div class="card">
+        <h2>Флаги прошивки</h2>
+        <div id="cfgform"></div>
+        <div class="row" style="margin-top:12px">
+          <button onclick="applyCfg()">Применить и собрать</button>
+          <button class="ghost" onclick="flashNow()">Прошить собранное</button>
+        </div>
+        <p class="muted">После смены флагов нужна сборка; прошивка перезапускает
+          плату. Правки вносятся в <code>Core/Inc/config.h</code>.</p>
+      </div>
+      <div class="card">
+        <h2>Сборка</h2>
+        <div id="buildlog">(ещё не собирали)</div>
+        <p class="muted" id="buildstat">&nbsp;</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Звук -->
+  <section id="tab-mic" class="hidden">
+    <div class="grid">
+      <div class="card">
+        <h2>Микрофон INMP441</h2>
+        <p class="muted">PB3 = BCLK, PA15 = WS, PB5 = данные (AF6), L/R на GND.
+           Такт держит циклический DMA, отсчёты идут потоком.</p>
+
+        <div class="row">
+          <label>Усиление
+            <select id="mic-gain">
+              <option value="0">x1</option>
+              <option value="1">x2</option>
+              <option value="2">x4</option>
+              <option value="3">x8</option>
+              <option value="4">x16</option>
+              <option value="5" selected>x32</option>
+              <option value="6">x64</option>
+            </select>
+          </label>
+          <label>Длительность
+            <select id="mic-ms">
+              <option value="3000" selected>3 с</option>
+              <option value="6000">6 с</option>
+              <option value="9000">9 с</option>
+              <option value="12000">12 с</option>
+              <option value="15000">15 с</option>
+              <option value="18000">18 с</option>
+              <option value="21000">21 с</option>
+              <option value="24000">24 с</option>
+              <option value="27000">27 с</option>
+              <option value="30000">30 с</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="row" style="margin-top:10px">
+          <button id="mic-rec" onclick="micRecord()">Записать</button>
+          <button id="mic-mon" onclick="micToggleMonitor()">Мониторинг</button>
+          <button id="mic-live" onclick="micLiveToggle()">Поток в ПК</button>
+          <span class="muted" id="mic-status"></span>
+        </div>
+
+        <div class="row" style="margin-top:8px">
+          <span class="muted" id="mic-live-state">поток выключен</span>
+        </div>
+
+        <div class="meter" style="margin-top:14px">
+          <div class="meter-bar"><div class="meter-fill" id="mic-fill"></div></div>
+          <div class="row" style="justify-content:space-between">
+            <span class="muted" id="mic-level">— dBFS</span>
+            <span class="muted" id="mic-peak"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Записи</h2>
+        <table class="kv" id="mic-stats"></table>
+        <div class="row" style="margin-top:10px">
+          <button onclick="micRefresh()">Обновить список</button>
+        </div>
+        <div id="mic-files" style="margin-top:10px"></div>
+        <p class="muted">Частота дискретизации записей — 16 740 Гц (измеренная,
+           не 16 000: делитель I2S подбирался замером).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Снимок -->
+  <section id="tab-asr" class="hidden">
+    <div class="grid">
+      <div class="card" style="min-width:0">
+        <h2>Ассистент: речь → текст</h2>
+        <p class="muted">Непрерывный поток с микрофона платы (16 740 Гц → 16 кГц)
+           распознаётся на ПК моделью Vosk. Фразы с командой плата выполняет.</p>
+
+        <div class="row">
+          <label>Модель
+            <select id="asr-model" onchange="asrSaveSettings()"></select>
+            <span class="muted" id="asr-model-info"></span>
+          </label>
+        </div>
+        <div class="row">
+          <label>Усиление
+            <select id="asr-gain">
+              <option value="0">x1</option>
+              <option value="1">x2</option>
+              <option value="2">x4</option>
+              <option value="3">x8</option>
+              <option value="4">x16</option>
+              <option value="5" selected>x32</option>
+              <option value="6">x64</option>
+            </select>
+          </label>
+          <label class="muted"><input type="checkbox" id="asr-cmds">
+            выполнять команды платы</label>
+          <label class="muted"><input type="checkbox" id="asr-clip">
+            копировать в чат (буфер)</label>
+          <label>Экран платы
+            <select id="asr-screen">
+              <option value="2" selected>распознанный текст</option>
+              <option value="1">визуализация</option>
+              <option value="0">не трогать</option>
+            </select>
+          </label>
+          <button id="asr-btn" onclick="asrToggle()">Слушать</button>
+          <button class="ghost" onclick="asrPause()">Пауза</button>
+          <button class="ghost" onclick="asrResume()">Продолжить</button>
+          <button onclick="asrClear()">Очистить</button>
+        </div>
+
+        <div class="row" style="margin-top:10px">
+          <span class="muted" id="asr-status"
+                style="white-space:nowrap;flex:0 0 auto;min-width:104px">не работает</span>
+        </div>
+        <!-- Счётчики отдельной строкой во всю ширину и с переносом: раньше
+             они обрезались многоточием. Высота зарезервирована (2 строки),
+             чтобы окно не дёргалось, когда текст короче. -->
+        <div class="muted" id="asr-info" style="margin-top:6px;white-space:normal;
+             overflow-wrap:anywhere;line-height:1.45;min-height:2.9em"></div>
+
+        <!-- Высота ФИКСИРОВАННАЯ: с min/max окно росло по мере фраз и
+             страница прыгала. Внутри два блока: строки и «недописанное». -->
+        <div id="asr-log" style="margin-top:12px;height:340px;
+             overflow-y:auto;overflow-x:hidden;
+             font-family:ui-monospace,monospace;font-size:14px;
+             line-height:1.6;color:#9fe0a8;background:#040a04;border:1px solid #2a6030;
+             border-radius:6px;padding:10px;white-space:pre-wrap">
+          <div id="asr-lines"></div>
+          <div id="asr-partial" style="color:#5f8f66"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-cam" class="hidden">
+    <div class="grid">
+      <div class="card">
+        <h2>Снимок с камеры</h2>
+        <img id="shot" class="shot" alt="снимок" src="">
+        <div class="row" style="margin-top:10px">
+          <button onclick="snapshot()">Снять</button>
+          <span class="muted" id="camstat"></span>
+        </div>
+        <p class="muted">Камера смотрит на макет — так видно, что реально на экране.</p>
+      </div>
+      <div class="card">
+        <h2>Ресурсы и состояние</h2>
+        <table class="kv" id="stats"></table>
+      </div>
+    </div>
+  </section>
+
+  <!-- О плате -->
+  <section id="tab-info" class="hidden">
+    <div class="grid">
+      <div class="card">
+        <h2>Что это</h2>
+        <p>STM32F411CEU6 (96 МГц, 512 КБ флеш, 128 КБ RAM) + ILI9341 320×240 по SPI
+           на 48 МГц + тач XPT2046 + LVGL 9.0.0. Управление по USB CDC (или UART),
+           калибровка тача хранится в секторе 7 флеша.</p>
+        <table class="kv">
+          <tr><td>Интерфейс команд</td><td id="i-iface">—</td></tr>
+          <tr><td>Режим картинки</td><td id="i-img">—</td></tr>
+          <tr><td>Текст и картинка вместе</td><td id="i-comb">—</td></tr>
+          <tr><td>Прошивка</td><td id="i-fw">—</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Протокол</h2>
+        <p>Текстовые команды: <code>CMD:menu</code>, <code>CMD:clock</code>,
+           <code>CMD:calsave</code>, <code>CMD:tap X Y</code> и другие.</p>
+        <p>Картинка: бинарные кадры <code>0x00 &lt;COBS&gt; 0x00</code>,
+           опкоды PING / IMG_BEGIN / IMG_DATA / IMG_END. Полный кадр 320×240
+           передаётся ~0.37 с (≈400 КБ/с).</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let logFrom = 0, logPaused = false, selected = [], allImages = [];
+
+/* ---------- табы ---------- */
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x === t));
+  /* список вкладок берём из разметки, чтобы новая вкладка не забывалась
+     (раньше он был зашит руками и «Ассистент» не показывался) */
+  document.querySelectorAll('section[id^="tab-"]').forEach(sec => {
+    sec.classList.toggle('hidden', sec.id !== 'tab-' + t.dataset.tab);
+  });
+  if (t.dataset.tab === 'img') loadImages();
+  if (t.dataset.tab === 'mic') micRefresh();
+  if (t.dataset.tab === 'cam') loadState();
+  if (t.dataset.tab === 'ref') loadCommands();
+  if (t.dataset.tab === 'readme') loadReadme();
+  if (t.dataset.tab === 'asr') {
+    /* Показать состояние сразу. Если распознавание уже идёт (его мог запустить
+     * сервер по кнопке на плате) — включаем и опрос. */
+    api('/api/assistant/state', null, 'GET').then(st => {
+      asrRender(st);
+      if (st.running && !asrTimer) {
+        asrTimer = setInterval(async () => {
+          try { asrRender(await api('/api/assistant/state', null, 'GET')); } catch (e) {}
+        }, 400);
+      }
+    }).catch(() => {});
+  }
+});
+
+/* открыть вкладку по хэшу: /#mic, /#img и т.д. */
+(function openFromHash() {
+  const n = (location.hash || '').replace('#', '');
+  if (!n) return;
+  const btn = document.querySelector('.tab[data-tab="' + n + '"]');
+  if (btn) btn.click();
+})();
+window.addEventListener('hashchange', () => {
+  const n = (location.hash || '').replace('#', '');
+  const btn = document.querySelector('.tab[data-tab="' + n + '"]');
+  if (btn) btn.click();
+});
+
+/* ---------- состояние ---------- */
+async function api(path, body, method = 'POST') {
+  const r = await fetch(path, method === 'GET' ? {} :
+    {method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+  return r.json();
+}
+
+function pill(id, text, cls) {
+  const el = $(id); el.textContent = text;
+  el.className = 'pill' + (cls ? ' ' + cls : '');
+}
+
+async function loadState() {
+  const s = await api('/api/state', null, 'GET');
+  if (!s.ok) { pill('p-sup', 'супервизор: нет', 'err'); return; }
+  pill('p-sup', 'супервизор: работает', 'ok');
+  syncPorts(s.ports || [], s.port, s.port_manual);
+  const iface = (s.config && s.config.APP_IFACE) || '—';
+  pill('p-iface', 'интерфейс: ' + (iface === 'APP_IFACE_CDC' ? 'USB CDC' :
+        iface === 'APP_IFACE_UART' ? 'UART' : iface === 'APP_IFACE_NONE' ? 'выключен' : iface), '');
+  $('i-iface').textContent = iface;
+  $('i-img').textContent = (s.config.ENABLE_IMAGE_MODE === '1') ? 'включён' : 'выключен';
+  $('i-comb').textContent = (s.config.HOST_SCREEN_COMBINED === '1') ? 'да' : 'нет';
+  renderStats(s);
+  renderCfg(s);
+  return s;
+}
+
+function renderStats(s) {
+  const rows = [
+    ['Портов найдено', (s.ports || []).length],
+    ['USB CDC', s.cdc ? 'да' : 'нет'],
+    ['Картинок в photos/', s.images ?? '—'],
+    ['Свободно флеша (CDC+картинка)', '32.7 КБ'],
+    ['Свободно RAM', '~1.3 КБ'],
+    ['Скорость кадра 320×240', '~0.37 с'],
+  ];
+  $('stats').innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td><b>${v}</b></td></tr>`).join('');
+}
+
+/* ---------- порт и связь ---------- */
+function syncPorts(ports, current, manual) {
+  const sel = $('portsel');
+  const want = (manual || 'auto') + '|' + ports.join(',');
+  if (sel.dataset.state !== want) {
+    sel.dataset.state = want;
+    sel.innerHTML = '<option value="auto">авто' +
+      (current && !manual ? ' (' + current + ')' : '') + '</option>' +
+      ports.map(p => `<option value="${p}"${p === manual ? ' selected' : ''}>${p}</option>`).join('');
+    if (!ports.length) sel.innerHTML = '<option value="auto">порта нет</option>';
+    sel.value = manual || 'auto';
+  }
+  sel.disabled = false;
+}
+
+$('portsel').addEventListener('change', async e => {
+  const r = await api('/api/port', {device: e.target.value});
+  if (r.ok) { await loadState(); await checkLink(); }
+  else pill('p-link', 'порт: ' + (r.detail || 'ошибка'), 'err');
+});
+
+let linkBusy = false;
+async function checkLink() {
+  if (linkBusy) return;
+  linkBusy = true;
+  try {
+    const r = await api('/api/link', null, 'GET');
+    if (r.ok) {
+      pill('p-link', `связь: есть · ${r.rtt_ms} мс · ${r.port}`, 'ok');
+    } else {
+      pill('p-link', 'связь: нет' + (r.detail ? ' · ' + r.detail : ''), 'err');
+    }
+  } catch (e) {
+    pill('p-link', 'связь: нет', 'err');
+  } finally { linkBusy = false; }
+}
+
+/* ---------- команды ---------- */
+function logEcho(line) {
+  const el = $('log');
+  el.textContent += line + '\n';
+  el.scrollTop = el.scrollHeight;
+}
+
+/* Текст на экран платы («Экран хоста») */
+async function hostSend() {
+  const el = document.getElementById('host-text');
+  const st = document.getElementById('host-stat');
+  const text = el.value.replace(/\r/g, '');
+  if (!text.trim()) { st.textContent = 'пусто'; return; }
+  const r = await api('/api/cmd', {text});
+  st.textContent = r.ok ? ('отправлено ' + (r.bytes || 0) + ' Б') : ('ошибка: ' + (r.detail || '?'));
+}
+
+async function hostFont() {
+  const idx = Number(document.getElementById('host-font').value);
+  const st = document.getElementById('host-stat');
+  const r = await api('/api/cmd', {text: 'CMD:textfont ' + idx});
+  st.textContent = r.ok ? ('шрифт ' + (idx ? '18' : '14') + ' px') : 'ошибка: ' + (r.detail || '?');
+}
+
+async function hostOpen() {
+  const st = document.getElementById('host-stat');
+  const r = await api('/api/cmd', {text: 'CMD:text'});
+  st.textContent = r.ok ? 'окно «Экран хоста» открыто' : 'ошибка: ' + (r.detail || '?');
+}
+
+async function hostClear() {
+  const st = document.getElementById('host-stat');
+  const r = await api('/api/cmd', {text: 'CMD:text'});
+  document.getElementById('host-text').value = '';
+  st.textContent = r.ok ? 'окно очищено' : 'ошибка: ' + (r.detail || '?');
+}
+
+async function sendCmd() {
+  const text = $('cmd').value.trim();
+  if (!text) return;
+  const asCobs = $('ascobs').checked;
+  $('cmd').value = '';
+  const r = await api('/api/cmd', {text, as_cobs: asCobs});
+  if (!r.ok) { $('cmdstat').textContent = 'ошибка: ' + (r.detail || ''); return; }
+  if (r.as_cobs) {
+    logEcho(`→ ${r.text}   [COBS ${r.frame}]`);
+    $('cobsinfo').textContent = `кадр ${r.frame.length / 2} Б`;
+  } else {
+    logEcho(`→ ${r.text}`);
+    $('cobsinfo').textContent = '';
+  }
+  $('cmdstat').textContent = `отправлено ${r.bytes} Б на ${r.port}` +
+    (r.as_cobs ? ' (COBS-кадр)' : ' (текст)');
+  checkLink();
+}
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+function quickTime() {
+  const d = new Date();
+  const t = prompt('Время ЧЧ:ММ:СС', `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`);
+  if (t) quick('CMD:time ' + t);
+}
+function quickDate() {
+  const d = new Date();
+  const v = prompt('Дата ДД.ММ.ГГГГ', `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}`);
+  if (v) quick('CMD:date ' + v);
+}
+
+async function loadCommands() {
+  const r = await api('/api/commands', null, 'GET');
+  const esc = t => String(t).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  $('ref-text').innerHTML = (r.text || []).map(([c, d]) =>
+    `<tr><td><code>${esc(c)}</code></td><td>${esc(d)}</td></tr>`).join('');
+  $('ref-bin').innerHTML = (r.binary || []).map(([c, d]) =>
+    `<tr><td><code>${esc(c)}</code></td><td>${esc(d)}</td></tr>`).join('');
+}
+
+async function loadReadme() {
+  const r = await fetch('/api/readme').then(x => x.text());
+  $('readme-body').innerHTML = r;
+}
+$('cmd').addEventListener('keydown', e => { if (e.key === 'Enter') sendCmd(); });
+function quick(t) { if (t && !t.includes('null')) { $('cmd').value = t; sendCmd(); } }
+
+let logSynced = false;
+async function pollLog() {
+  if (logPaused) return;
+  try {
+    const r = await api('/api/log', {frm: logFrom});
+    if (!logSynced) {
+      /* на первой итерации только запоминаем позицию: старая история не нужна */
+      logSynced = true;
+      logFrom = r.to ?? logFrom;
+      return;
+    }
+    if (r.ok && r.to !== undefined) logFrom = r.to;
+    if (r.text) {
+      /* Запуск/остановку по кнопке на плате делает СЕРВЕР (_asr_watch):
+       * он знает про screen=2 и шлёт фразы в окно платы. Браузер только
+       * показывает состояние. */
+      const clean = cleanLog(r.text);
+      if (clean) {
+        const el = $('log');
+        el.textContent += clean;
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+    $('logstat').textContent = '';
+  } catch (e) { $('logstat').textContent = 'лог недоступен'; }
+}
+/* Лог чистим от служебного шума: бинарных кадров PING (0x00/0x81) и
+   повторных приветствий — они появляются на каждое открытие порта. */
+function cleanLog(text) {
+  const junk = /[\x00-\x08\x0b-\x1f\x7f-\x9f\ufffd]/g;
+  const out = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(junk, '').trim();
+    if (!line) continue;
+    if (line.includes('порт готов')) continue;        // приветствие на открытие порта
+    if (line.startsWith('[RX]')) continue;            // отладочное эхо приёма
+    if (!/[A-Za-zА-Яа-я0-9]/.test(line)) continue;    // остатки бинарных кадров
+    out.push(line);
+  }
+  return out.length ? out.join('\n') + '\n' : '';
+}
+
+function toggleLog() {
+  logPaused = !logPaused;
+  $('btn-log').textContent = logPaused ? 'Продолжить' : 'Пауза';
+}
+setInterval(pollLog, 1200);
+
+/* ---------- картинки ---------- */
+async function loadImages() {
+  const r = await api('/api/images', null, 'GET');
+  allImages = (r.images || []).filter(i => i.src === 'photos');
+  const ug = (r.images || []).filter(i => i.src === 'photos' && i.path.startsWith('uploads'));
+  const main = allImages.filter(i => !i.path.startsWith('uploads'));
+  $('gallery').innerHTML = main.map(i =>
+    `<figure data-name="${i.path}" onclick="pickImage(this, event)">
+       <img class="thumb" src="/api/preview?path=${encodeURIComponent(i.path)}" alt="${i.path}">
+       <figcaption>${i.path}</figcaption>
+     </figure>`).join('');
+  $('imgcount').textContent = `(${main.length})`;
+}
+
+function pickImage(fig, ev) {
+  const name = fig.dataset.name;
+  if (ev && (ev.ctrlKey || ev.metaKey)) {
+    fig.classList.toggle('sel');
+    selected = [...document.querySelectorAll('.gallery figure.sel')].map(f => f.dataset.name);
+  } else {
+    document.querySelectorAll('.gallery figure').forEach(f => f.classList.remove('sel'));
+    fig.classList.add('sel');
+    selected = [name];
+  }
+  const img = $('prev');
+  img.src = '/api/preview?path=' + encodeURIComponent(selected[selected.length - 1]);
+  img.classList.remove('hidden');
+  $('prevbox').style.display = 'none';
+}
+
+async function sendImage() {
+  if (!selected.length) { $('imgstat').textContent = 'выберите картинку'; return; }
+  $('imgstat').textContent = 'отправка…';
+  const r = await api('/api/image/send', {path: selected[0], chunk: +$('chunk').value});
+  $('imgstat').textContent = r.ok
+    ? `готово: ${r.bytes} Б, ${r.sec} с, ${r.kbps} КБ/с`
+    : ('ошибка: ' + (r.detail || ''));
+}
+
+async function sendPlay() {
+  if (!selected.length) { $('imgstat').textContent = 'выберите картинки (Ctrl+клик)'; return; }
+  $('imgstat').textContent = 'плейлист…';
+  const r = await api('/api/image/play', {images: selected, rounds: +$('rounds').value,
+                                          chunk: +$('chunk').value});
+  $('imgstat').textContent = r.ok
+    ? `${r.frames} кадров за ${r.sec} с -> ${r.fps} кадра/с, ${r.kbps} КБ/с`
+    : ('ошибка: ' + (r.detail || ''));
+}
+
+async function sendTest() {
+  $('imgstat').textContent = 'отправка узора…';
+  const r = await api('/api/image/send', {test: '320x240', chunk: +$('chunk').value});
+  $('imgstat').textContent = r.ok ? `узор: ${r.kbps} КБ/с` : ('ошибка: ' + (r.detail || ''));
+}
+
+$('file').addEventListener('change', async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  const r = await fetch('/api/image/upload', {method: 'POST', body: fd}).then(x => x.json());
+  if (r.ok) { $('imgstat').textContent = 'загружено: ' + r.path; await loadImages(); }
+  else $('imgstat').textContent = 'ошибка загрузки';
+});
+
+/* ---------- конфиг ---------- */
+function renderCfg(s) {
+  const ed = s.editable || {};
+  const vals = s.config || {};
+  $('cfgform').innerHTML = Object.entries(ed).map(([name, meta]) => {
+    const v = vals[name] ?? '';
+    let input;
+    if (meta.kind === 'enum') {
+      input = `<select data-cfg="${name}">` +
+        (meta.options || []).map(o => `<option value="${o}"${o === v ? ' selected' : ''}>${o}</option>`).join('') +
+        `</select>`;
+    } else {
+      input = `<select data-cfg="${name}">
+        <option value="1"${v === '1' ? ' selected' : ''}>включено</option>
+        <option value="0"${v === '0' ? ' selected' : ''}>выключено</option></select>`;
+    }
+    return `<div class="field"><label>${meta.label}<small>${name}</small></label>${input}</div>`;
+  }).join('');
+}
+
+async function applyCfg() {
+  const items = [...document.querySelectorAll('[data-cfg]')].map(el => ({name: el.dataset.cfg, value: el.value}));
+  for (const it of items) {
+    const cur = await api('/api/config', null, 'GET');
+    if (cur.values[it.name] === it.value) continue;
+    await api('/api/config', it);
+    $('buildlog').textContent += `\n[конфиг] ${it.name} = ${it.value}`;
+  }
+  $('buildstat').textContent = 'сборка…';
+  const b = await api('/api/build', {});
+  $('buildlog').textContent = (b.log_tail || b.detail || 'нет вывода');
+  $('buildlog').scrollTop = $('buildlog').scrollHeight;
+  $('buildstat').textContent = b.ok ? `собрано: ${b.size} Б` : 'сборка не удалась';
+  await loadState();
+}
+
+async function flashNow() {
+  $('buildstat').textContent = 'прошивка…';
+  const f = await api('/api/flash', {});
+  $('buildstat').textContent = f.ok ? 'прошито, плата перезапущена' : ('ошибка: ' + (f.detail || ''));
+  await loadState();
+}
+
+async function flashBoard() { await flashNow(); }
+
+async function resetBoard() {
+  const r = await api('/api/reset', {});
+  pill('p-sup', r.ok ? 'плата сброшена' : 'сброс не удался', r.ok ? 'ok' : 'err');
+  setTimeout(loadState, 1500);
+}
+
+/* ---------- камера ---------- */
+async function snapshot() {
+  $('camstat').textContent = 'снимаю…';
+  const r = await api('/api/snapshot', {});
+  if (r.ok) {
+    $('shot').src = '/api/preview?path=' + encodeURIComponent(r.name) + '&t=' + Date.now();
+    $('camstat').textContent = `${r.bytes} Б`;
+  } else $('camstat').textContent = 'ошибка: ' + (r.detail || 'нет камеры');
+}
+
+/* ---------- старт ---------- */
+loadState().then(checkLink);
+loadImages();
+pollLog();
+setInterval(loadState, 6000);
+setInterval(checkLink, 8000);
+
+/* ---------------------------------------------------------------- звук */
+let micTimer = null;
+/* Номер поколения мониторинга: ответы, пришедшие после «Стоп», игнорируем —
+ * иначе последняя полоска дёргается уже после остановки. */
+let micGen = 0;
+
+/* Поток с платы в виртуальный аудиовход ПК (любая программа услышит микрофон платы) */
+let micLiveTimer = null;
+
+async function micLiveToggle() {
+  const btn = document.getElementById('mic-live');
+  const st = document.getElementById('mic-live-state');
+  const gain = Number(document.getElementById('mic-gain').value);
+  btn.disabled = true;
+  try {
+    if (micLiveTimer) {
+      await api('/api/mic/live/stop', {});
+      clearInterval(micLiveTimer); micLiveTimer = null;
+      btn.textContent = 'Поток в ПК';
+      st.textContent = 'поток выключен';
+    } else {
+      const r = await api('/api/mic/live/start', {gain, sink: 'dsh_mic'});
+      if (!r.ok) { st.textContent = 'ошибка: ' + (r.detail || '?'); return; }
+      btn.textContent = 'Остановить поток';
+      st.textContent = 'звук идёт в ' + r.source;
+      micLiveTimer = setInterval(async () => {
+        try {
+          const s = await api('/api/mic/live/state', null, 'GET');
+          st.textContent = s.running
+            ? ('звук идёт в ' + s.source + ' · ' + s.seconds.toFixed(1) + ' с · уровень ' + s.level)
+            : ('поток остановлен' + (s.error ? ': ' + s.error : ''));
+          if (!s.running && micLiveTimer) {
+            clearInterval(micLiveTimer); micLiveTimer = null;
+            btn.textContent = 'Поток в ПК';
+          }
+        } catch (e) {}
+      }, 1000);
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+
+/* ---------------------------------------------------------------
+ * Ассистент: поток с платы и распознавание речи
+ * ------------------------------------------------------------- */
+let asrTimer = null;
+let asrShown = 0;   /* сколько фраз уже нарисовано (для инкрементальной отрисовки) */
+
+function asrRender(st) {
+  const log = document.getElementById('asr-log');
+  const st1 = document.getElementById('asr-status');
+  const inf = document.getElementById('asr-info');
+  const btn = document.getElementById('asr-btn');
+  if (!log) return;
+
+  if (st.loading) { st1.textContent = 'загрузка модели…'; }
+  else if (st.error) { st1.textContent = 'ошибка: ' + st.error; }
+  else if (st.paused) { st1.textContent = 'пауза'; }
+  else if (st.running && !st.ready) { st1.textContent = 'жду поток…'; }
+  else if (st.running) { st1.textContent = 'слушаю'; }
+  else { st1.textContent = 'остановлен'; }
+  btn.textContent = st.running ? 'Стоп' : 'Слушать';
+
+  /* Усиление на плате живёт на сервере: тесты и автозапуск могут его менять.
+   * Показываем реальное значение, но не мешаем, если пользователь сам выбирает. */
+  const gsel = document.getElementById('asr-gain');
+  if (gsel && document.activeElement !== gsel && st.gain !== undefined
+      && gsel.value !== String(st.gain)) {
+    gsel.value = String(st.gain);
+  }
+
+  asrStats(st);   /* счётчики плитками — числа не сдвигают соседей */
+
+  /* Инкрементально: дописываем только новые фразы, «недописанное» обновляем
+   * отдельным блоком. Полная перерисовка каждые 800 мс заставляла браузер
+   * пересчитывать вёрстку и «прыгать». */
+  const lines = document.getElementById('asr-lines');
+  const part = document.getElementById('asr-partial');
+  if (!lines || !part) return;
+
+  const phr = st.phrases || [];
+  if (phr.length !== asrShown) {
+    if (phr.length < asrShown) { lines.innerHTML = ''; asrShown = 0; }  // список сбросили
+    for (let i = asrShown; i < phr.length; i++) {
+      const p = phr[i];
+      const d = document.createElement('div');
+      d.textContent = '[' + p.t + '] ' + p.text + (p.cmd ? '   \u2192 ' + p.cmd : '');
+      lines.appendChild(d);
+      log.scrollTop = log.scrollHeight;
+    }
+    asrShown = phr.length;
+  }
+
+  const ptext = st.partial ? ('… ' + st.partial) : '';
+  const empty = !lines.childElementCount && !ptext;
+  const want = empty ? 'пока тихо — скажите фразу' : ptext;
+  if (part.textContent !== want) part.textContent = want;   /* без дёрганья */
+  part.style.color = empty ? '#4a6b4f' : '#5f8f66';
+}
+
+/* Счётчики плитками: у каждого числа своя фиксированная ширина, поэтому при
+ * изменении значения («ур. 200» -> «ур. 1200») соседние плитки не сдвигаются
+ * и «перевзводов» не перескакивает. Перерисовка — только при смене значений. */
+function asrStats(st) {
+  const box = document.getElementById('asr-info');
+  if (!box) return;
+  const items = [];
+  if (st.seconds) {
+    items.push(['звук', st.seconds.toFixed(1), 'с']);
+    items.push(['блоков', st.blocks, '']);
+    items.push(['пропуск', st.dropped, '']);
+    items.push(['ур.', st.level, '']);
+  }
+  if (st.rearms) items.push(['перевзводов', st.rearms, '']);
+  if (st.clipboard) items.push(['буфер', st.clip_ok || 0, '']);
+
+  const sig = JSON.stringify(items);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+
+  box.innerHTML = '';
+  for (const [lbl, val, unit] of items) {
+    const it = document.createElement('span');
+    it.style.cssText = 'display:inline-block;white-space:nowrap;margin-right:16px';
+    it.append(lbl + ' ');
+    const v = document.createElement('b');
+    v.style.cssText = 'display:inline-block;min-width:6ch;text-align:right;' +
+                      'font-variant-numeric:tabular-nums;font-weight:600';
+    v.textContent = String(val);
+    it.append(v);
+    if (unit) it.append(' ' + unit);
+    box.append(it);
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+async function asrToggle() {
+  const btn = document.getElementById('asr-btn');
+  const st = document.getElementById('asr-status');
+  btn.disabled = true;
+  try {
+    const cur = await api('/api/assistant/state', null, 'GET');
+    if (cur.running) {
+      await api('/api/assistant/stop', {});
+      asrTimer = null;
+      asrRender(await api('/api/assistant/state', null, 'GET'));
+    } else {
+      const gain = Number(document.getElementById('asr-gain').value);
+      const cmds = document.getElementById('asr-cmds').checked;
+      const screen = Number(document.getElementById('asr-screen').value);
+      const clip = document.getElementById('asr-clip').checked;
+      st.textContent = 'запуск (модель грузится ~5 с)…';
+      const model = document.getElementById('asr-model')?.value || null;
+      const r = await api('/api/assistant/start', {gain, cmds, screen, clipboard: clip, model});
+      if (!r.ok) { st.textContent = 'ошибка: ' + (r.detail || '?'); return; }
+      asrTimer = true;                 /* флаг «работает», опрос уже глобальный */
+      asrRender(await api('/api/assistant/state', null, 'GET'));
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* Настройки ассистента сохраняем на сервере сразу: их использует и автозапуск
+ * с платы (сторож), а не только кнопка «Слушать». */
+/* Пауза распознавания: поток с платы продолжается, но в Vosk не отдаётся.
+ * После «Продолжить» прогрев и распознаватель начинаются заново. */
+async function asrPause() {
+  const st = document.getElementById('asr-status');
+  const r = await api('/api/assistant/pause', {});
+  st.textContent = r.ok ? 'пауза' : ('ошибка: ' + (r.detail || '?'));
+}
+async function asrResume() {
+  const st = document.getElementById('asr-status');
+  const r = await api('/api/assistant/resume', {});
+  st.textContent = r.ok ? 'продолжаю' : ('ошибка: ' + (r.detail || '?'));
+}
+
+function asrSaveSettings() {
+  const gain = Number(document.getElementById('asr-gain').value);
+  const cmds = document.getElementById('asr-cmds').checked;
+  const screen = Number(document.getElementById('asr-screen').value);
+  const clip = document.getElementById('asr-clip').checked;
+  const model = document.getElementById('asr-model')?.value || null;
+  api('/api/assistant/settings', {gain, cmds, screen, clipboard: clip, model}).catch(() => {});
+}
+/* Список моделей Vosk: каталоги в data/models (am/conf/graph) */
+async function asrLoadModels() {
+  const sel = document.getElementById('asr-model');
+  if (!sel) return;
+  try {
+    const r = await api('/api/assistant/models', null, 'GET');
+    sel.innerHTML = '';
+    for (const m of (r.models || [])) {
+      const o = document.createElement('option');
+      o.value = m.name;
+      o.textContent = m.name.replace('vosk-model-', '') + '  (' + m.mb + ' МБ)';
+      sel.appendChild(o);
+    }
+    if (r.current) sel.value = r.current;
+    const info = document.getElementById('asr-model-info');
+    if (info) info.textContent = (r.models || []).length ? '' : 'нет моделей в data/models';
+  } catch (e) { /* тихо: сервер мог ещё не подняться */ }
+}
+asrLoadModels();
+
+/* Усиление — сразу на плату (CMD:micgain), а не только в настройки */
+const _gainSel = document.getElementById('asr-gain');
+if (_gainSel) _gainSel.addEventListener('change', async () => {
+  const st = document.getElementById('asr-status');
+  const g = Number(_gainSel.value);
+  const r = await api('/api/assistant/gain', {gain: g});
+  if (st) st.textContent = r.ok
+      ? ('усиление x' + (1 << r.gain) + (r.applied ? ' — применено на плате' : ' — сохранится при старте'))
+      : ('ошибка: ' + (r.detail || '?'));
+});
+
+['asr-gain', 'asr-cmds', 'asr-screen', 'asr-clip'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('change', asrSaveSettings);
+});
+
+/* Опрос состояния ассистента идёт ВСЕГДА, а не только после нажатия
+ * «Слушать» в GUI: распознавание может запустить плата (кнопка в меню),
+ * и окно должно обновляться в любом случае. */
+setInterval(async () => {
+  try { asrRender(await api('/api/assistant/state', null, 'GET')); } catch (e) {}
+}, 800);
+
+/* Запуск и остановку по кнопке на плате делает СЕРВЕР (_asr_watch) —
+   браузер только показывает состояние (опрос идёт ниже, раз в 0.8 с). */
+
+async function asrClear() {
+  try { await api('/api/assistant/clear', {}); asrRender(await api('/api/assistant/state', null, 'GET')); } catch (e) {}
+}
+
+let micRecording = false;
+
+function micSetFill(dbfs) {
+  const f = document.getElementById('mic-fill');
+  if (!f) return;
+  /* −60 dBFS → 0 %, 0 dBFS → 100 % */
+  const pct = Math.max(0, Math.min(100, (dbfs + 60) / 60 * 100));
+  f.style.width = pct + '%';
+  f.className = 'meter-fill' + (dbfs > -1.5 ? ' clip' : dbfs > -9 ? ' hot' : '');
+}
+
+async function micLevelOnce() {
+  const gain = document.getElementById('mic-gain').value;
+  const gen = micGen;
+  try {
+    const r = await api('/api/mic/level', {gain: Number(gain)});
+    if (gen !== micGen) return;      /* мониторинг уже выключили */
+    if (r.ok) {
+      document.getElementById('mic-level').textContent = r.dbfs.toFixed(1) + ' dBFS';
+      document.getElementById('mic-peak').textContent = 'пик ' + r.peak + ' · rms ' + Math.round(r.rms);
+      micSetFill(r.dbfs);
+    } else {
+      document.getElementById('mic-level').textContent = 'нет ответа';
+    }
+  } catch (e) {
+    document.getElementById('mic-level').textContent = 'ошибка связи';
+  }
+}
+
+function micToggleMonitor() {
+  const btn = document.getElementById('mic-mon');
+  if (micTimer) {
+    clearInterval(micTimer); micTimer = null;
+    micGen++;                        /* ответы «в полёте» больше не применять */
+    btn.textContent = 'Мониторинг';
+    document.getElementById('mic-status').textContent = 'мониторинг выключен';
+    /* Опрос снят — гасим и приём на плате (такт, лампа), иначе микрофон
+     * остаётся включённым в фоне. */
+    api('/api/cmd', {text: 'CMD:micstop'}).catch(() => {});
+  } else {
+    btn.textContent = 'Стоп';
+    document.getElementById('mic-status').textContent = 'мониторинг идёт';
+    micGen++;
+    micLevelOnce();
+    micTimer = setInterval(micLevelOnce, 400);
+  }
+}
+
+async function micRecord() {
+  const gain = Number(document.getElementById('mic-gain').value);
+  const ms = Number(document.getElementById('mic-ms').value);
+  const btn = document.getElementById('mic-rec');
+  const st = document.getElementById('mic-status');
+  /* ВАЖНО: на время записи выключаем опрос уровня. Любая команда плате
+   * открывает порт, дёргает DTR и перезапускает CDC — в потоке появляются
+   * одиночные «иглы» (проверено: 25 штук за 4 секунды). */
+  const monWas = micTimer !== null;
+  if (micTimer) { clearInterval(micTimer); micTimer = null; }
+  micRecording = true;
+  btn.disabled = true;
+  st.textContent = 'запись ' + (ms / 1000) + ' с...';
+  try {
+    const r = await api('/api/mic/record', {ms, gain});
+    if (!r.ok) { st.textContent = 'ошибка: ' + (r.detail || '?'); return; }
+    st.textContent = 'записано ' + r.samples + ' сэмплов (' + r.sec + ' с)';
+    const tbl = document.getElementById('mic-stats');
+    tbl.innerHTML =
+      '<tr><td>Файл</td><td>' + r.file + '</td></tr>' +
+      '<tr><td>Сэмплов</td><td>' + r.samples + '</td></tr>' +
+      '<tr><td>Длительность</td><td>' + r.sec + ' с</td></tr>' +
+      '<tr><td>Пик</td><td>' + r.peak + ' (' + r.dbfs + ' dBFS)</td></tr>' +
+      '<tr><td>AC rms</td><td>' + r.rms + '</td></tr>' +
+      '<tr><td>Смещение</td><td>' + r.offset + '</td></tr>' +
+      '<tr><td>Клиппинг</td><td>' + r.clipped_pct + ' %</td></tr>' +
+      '<tr><td>Усиление</td><td>x' + (1 << r.gain) + '</td></tr>';
+    micRefresh();
+  } finally {
+    micRecording = false;
+    btn.disabled = false;
+    if (monWas) micToggleMonitor();   /* вернуть мониторинг, если был включён */
+  }
+}
+
+async function micRefresh() {
+  const box = document.getElementById('mic-files');
+  try {
+    const r = await api('/api/mic/files', null, 'GET');
+    if (!r.files || !r.files.length) { box.innerHTML = '<span class="muted">записей пока нет</span>'; return; }
+    box.innerHTML = r.files.map(f =>
+      '<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:4px 0">' +
+      '<span>' + f.name + '</span>' +
+      '<span><a class="muted" href="/api/mic/file/' + f.name + '" download>скачать</a> · ' +
+      '<span class="muted">' + Math.round(f.size / 1024) + ' КБ</span></span></div>').join('');
+  } catch (e) { box.innerHTML = '<span class="muted">список недоступен</span>'; }
+}
+
+</script>
+</body>
+</html>

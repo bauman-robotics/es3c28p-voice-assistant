@@ -1,0 +1,12 @@
+# Python-зависимости проекта (GUI, ассистент, голосовые утилиты).
+# Совпадает с webui/requirements.txt; локальное окружение — ./.venv
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+python-multipart
+pillow
+pyserial
+httpx
+
+# ассистент: распознавание речи
+vosk==0.3.45
+numpy

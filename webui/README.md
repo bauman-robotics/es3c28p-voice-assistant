@@ -97,6 +97,21 @@ python3 -m venv .venv
 Сервер на ops: `01_ai_assistant/asr_server.py` и
 `tools/ops_asr_server.py` в этом репозитории.
 
+## Текстовый чат DeepSeek
+
+Вкладка **«Чат»** отправляет текст в модель `deepseek-flash` (OpenAI-compatible
+Chat Completions). Ключ лежит в `.secrets/llm.env` (тот же DeepSeek-ключ,
+что в Lichess-проекте). Роль и стиль — в
+`data/prompts/voice_assistant.yaml`, параметры — в
+`data/llm_settings.default.json` (текущие — `data/llm_settings.json`).
+
+- `GET /api/llm/state` — модель, история, счётчики токенов;
+- `POST /api/llm/chat` — `{text}` → ответ и `usage`;
+- `POST /api/llm/clear` — очистить историю.
+
+Токены пишутся в `data/llm_usage.jsonl` (не в git). Пока это только текст;
+микрофон/ASR/TTS к чату не подключены.
+
 ## Синтез голоса
 
 На вкладке **«Спикер»** есть выбор движка TTS:

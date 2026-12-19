@@ -370,3 +370,14 @@
   (`piper`, `use_prebuilt: true`); текущее — в `data/speaker_settings.json`.
 - Проверено: Piper prebuilt → source=prebuilt, Piper generate → source=tts,
   Silero prebuilt → source=prebuilt; плата отвечает.
+
+### 2026-12-19 — текстовый чат DeepSeek
+- Добавлен DeepSeek-клиент `webui/llm.py` (модель `deepseek-flash`,
+  OpenAI-compatible Chat Completions, `thinking: disabled`, max_tokens 250).
+- Ключ взят из Lichess-проекта и положен в `.secrets/llm.env` (не в git).
+- Системный промпт: `data/prompts/voice_assistant.yaml`; дефолты:
+  `data/llm_settings.default.json`; usage-лог: `data/llm_usage.jsonl`.
+- Вкладка «Чат»: история последних 6 реплик, отправка, очистка, счётчики
+  prompt/completion/total/cache-hit.
+- Проверено: ответ «Я голосовой ассистент устройства ES3C28P.»;
+  prompt=180, completion=15, total=195, 658 мс; usage-лог пишется.

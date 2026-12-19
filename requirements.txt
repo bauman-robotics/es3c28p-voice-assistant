@@ -10,6 +10,7 @@ httpx
 # ассистент: распознавание речи
 vosk==0.3.45
 numpy
+pyyaml
 
 # локальный TTS спикера
 piper-tts

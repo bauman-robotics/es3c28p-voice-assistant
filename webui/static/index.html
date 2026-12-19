@@ -67,6 +67,13 @@
        font:12px/1.5 ui-monospace,"Cascadia Mono",Consolas,monospace;height:280px;overflow:auto;
        white-space:pre-wrap;word-break:break-word}
   #buildlog{height:170px}
+  #chat-log{background:#100f0e;border:1px solid var(--line);border-radius:4px;
+       padding:10px;height:360px;overflow-y:auto;white-space:pre-wrap;
+       overflow-wrap:anywhere;font-size:13.5px;line-height:1.5}
+  .chat-msg{margin:0 0 9px;padding:7px 9px;border-radius:4px}
+  .chat-msg.user{background:#292824;border:1px solid #3b3933}
+  .chat-msg.assistant{background:#1d2a1d;border:1px solid #2a6030}
+  .chat-who{font-size:11px;color:var(--dim);display:block;margin-bottom:2px}
   .quick{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
   .thumb{width:100%;max-height:300px;object-fit:contain;border:1px solid var(--line);
        border-radius:3px;background:#100f0e;display:block}
@@ -141,6 +148,7 @@
   <button class="tab" data-tab="mic">Звук</button>
   <button class="tab" data-tab="spk">Спикер</button>
   <button class="tab" data-tab="asr">Ассистент</button>
+  <button class="tab" data-tab="chat">Чат</button>
   <button class="tab" data-tab="cam">Снимок</button>
 </div>
 
@@ -529,6 +537,37 @@
     </div>
   </section>
 
+  <!-- Текстовый чат DeepSeek -->
+  <section id="tab-chat" class="hidden">
+    <div class="grid">
+      <div class="card" style="min-width:0">
+        <h2>Текстовый чат DeepSeek</h2>
+        <p class="muted">Модель <code>deepseek-flash</code>; ключ берётся из
+          <code>.secrets/llm.env</code>. Это пока только текст — без микрофона
+          и озвучки.</p>
+        <div id="chat-log"></div>
+        <textarea id="chat-text" rows="3" style="margin-top:8px"
+          placeholder="Напишите сообщение и нажмите «Отправить»"></textarea>
+        <div class="row" style="margin-top:8px">
+          <button id="chat-send" onclick="chatSend()">Отправить</button>
+          <button class="ghost" onclick="chatClear()">Очистить</button>
+          <span class="muted" id="chat-status"></span>
+        </div>
+        <div class="muted" id="chat-usage" style="margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <h2>Параметры</h2>
+        <p><b>Модель:</b> <code id="chat-model">deepseek-flash</code></p>
+        <p><b>Роль:</b> <code>data/prompts/voice_assistant.yaml</code></p>
+        <p><b>Настройки:</b> <code>data/llm_settings.default.json</code>
+           (текущие — <code>data/llm_settings.json</code>)</p>
+        <p class="muted">Ответы короткие (до 250 токенов), история — последние
+          6 реплик. Токены DeepSeek расходуются только при нажатии
+          «Отправить».</p>
+      </div>
+    </div>
+  </section>
+
   <section id="tab-cam" class="hidden">
     <div class="grid">
       <div class="card">
@@ -589,6 +628,7 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   if (t.dataset.tab === 'img') loadImages();
   if (t.dataset.tab === 'mic') { micRefresh(); audioRefresh(); }
   if (t.dataset.tab === 'spk') { spkLoadPhrases(); spkLoadSettings(); }
+  if (t.dataset.tab === 'chat') chatRefresh();
   if (t.dataset.tab === 'cam') loadState();
   if (t.dataset.tab === 'ref') loadCommands();
   if (t.dataset.tab === 'readme') loadReadme();
@@ -1439,6 +1479,96 @@ async function spkStop() {
   try {
     const r = await api('/api/speaker/stop', {});
     if (st) st.textContent = r.ok ? 'остановлено' : ('ошибка: ' + (r.detail || '?'));
+  } catch (e) {}
+}
+
+/* ---------- текстовый чат DeepSeek ---------- */
+let chatBusy = false;
+
+function chatAppend(role, text) {
+  const box = document.getElementById('chat-log');
+  if (!box) return;
+  const d = document.createElement('div');
+  d.className = 'chat-msg ' + role;
+  const w = document.createElement('span');
+  w.className = 'chat-who';
+  w.textContent = role === 'user' ? 'Вы' : 'Ассистент';
+  d.appendChild(w);
+  d.appendChild(document.createTextNode(text));
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+}
+
+function chatRender(st) {
+  const box = document.getElementById('chat-log');
+  if (!box) return;
+  box.innerHTML = '';
+  for (const m of (st.history || [])) {
+    chatAppend(m.role === 'user' ? 'user' : 'assistant', m.content);
+  }
+  if (!box.childElementCount) {
+    const d = document.createElement('div');
+    d.className = 'muted';
+    d.textContent = 'Сообщений пока нет.';
+    box.appendChild(d);
+  }
+  const usage = st.usage || {};
+  const u = document.getElementById('chat-usage');
+  if (u) {
+    u.textContent = 'запросов: ' + (usage.requests || 0) +
+      ' · prompt: ' + (usage.prompt_tokens || 0) +
+      ' · completion: ' + (usage.completion_tokens || 0) +
+      ' · всего: ' + (usage.total_tokens || 0) +
+      ' · cache hit: ' + (usage.prompt_cache_hit_tokens || 0);
+  }
+  const model = document.getElementById('chat-model');
+  if (model && st.model) model.textContent = st.model;
+  const stt = document.getElementById('chat-status');
+  if (stt && !chatBusy) stt.textContent = st.available ? 'готов' : 'нет ключа';
+}
+
+async function chatRefresh() {
+  try {
+    const st = await api('/api/llm/state', null, 'GET');
+    chatRender(st);
+  } catch (e) {
+    const stt = document.getElementById('chat-status');
+    if (stt) stt.textContent = 'ошибка связи';
+  }
+}
+
+async function chatSend() {
+  if (chatBusy) return;
+  const ta = document.getElementById('chat-text');
+  const stt = document.getElementById('chat-status');
+  const btn = document.getElementById('chat-send');
+  const text = (ta?.value || '').trim();
+  if (!text) { if (stt) stt.textContent = 'пустое сообщение'; return; }
+  chatBusy = true;
+  if (btn) btn.disabled = true;
+  if (stt) stt.textContent = 'думаю…';
+  chatAppend('user', text);
+  if (ta) ta.value = '';
+  try {
+    const r = await api('/api/llm/chat', {text});
+    if (!r.ok) {
+      if (stt) stt.textContent = 'ошибка: ' + (r.detail || '?');
+    } else {
+      chatRefresh();
+      if (stt) stt.textContent = 'ответ получен';
+    }
+  } catch (e) {
+    if (stt) stt.textContent = 'ошибка связи';
+  } finally {
+    chatBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function chatClear() {
+  try {
+    await api('/api/llm/clear', {});
+    chatRefresh();
   } catch (e) {}
 }
 

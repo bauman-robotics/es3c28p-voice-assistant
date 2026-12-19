@@ -49,6 +49,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from tts import synthesize
+from llm import DeepSeekChat, LLMError
 
 HERE = Path(__file__).resolve().parent
 PROJ = HERE.parent
@@ -932,6 +933,45 @@ def _wav_stats(samples: list[int]) -> dict:
 # ---------------------------------------------------------------------------
 # Ассистент: поток с платы → Vosk → текст в GUI
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Текстовый чат DeepSeek (без микрофона и TTS)
+# --------------------------------------------------------------------------- #
+_llm: DeepSeekChat | None = None
+
+
+class LlmChatBody(BaseModel):
+    text: str
+
+
+async def _get_llm() -> DeepSeekChat:
+    global _llm
+    if _llm is None:
+        _llm = DeepSeekChat()
+    return _llm
+
+
+@app.get("/api/llm/state")
+async def api_llm_state() -> dict:
+    a = await _get_llm()
+    return a.state()
+
+
+@app.post("/api/llm/chat")
+async def api_llm_chat(body: LlmChatBody) -> dict:
+    a = await _get_llm()
+    try:
+        return await a.chat(body.text)
+    except LLMError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/llm/clear")
+async def api_llm_clear() -> dict:
+    a = await _get_llm()
+    a.clear()
+    return {"ok": True}
+
+
 class AsrBackendBody(BaseModel):
     backend: str = "local"
 

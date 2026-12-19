@@ -9,6 +9,7 @@ httpx
 # ассистент: распознавание речи (модель качается tools/get_model.sh)
 vosk==0.3.45
 numpy
+pyyaml
 
 # локальный TTS спикера
 piper-tts

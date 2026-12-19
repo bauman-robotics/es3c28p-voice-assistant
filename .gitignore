@@ -54,3 +54,6 @@ data/asr_settings.json
 data/speaker_settings.json
 
 .venv-silero/
+
+data/llm_settings.json
+data/llm_usage.jsonl

@@ -927,8 +927,15 @@ $('file').addEventListener('change', async e => {
   const f = e.target.files[0]; if (!f) return;
   const fd = new FormData(); fd.append('file', f);
   const r = await fetch('/api/image/upload', {method: 'POST', body: fd}).then(x => x.json());
-  if (r.ok) { $('imgstat').textContent = 'загружено: ' + r.path; await loadImages(); }
-  else $('imgstat').textContent = 'ошибка загрузки';
+  if (r.ok) {
+    $('imgstat').textContent = 'загружено: ' + r.path;
+    await loadImages();
+    /* Сразу выбираем загруженный кадр, чтобы не искать его в галерее. */
+    const name = 'uploads/' + r.path;
+    const fig = [...document.querySelectorAll('#gallery figure')]
+      .find(f => f.dataset.name === name);
+    if (fig) pickImage(fig);
+  } else $('imgstat').textContent = 'ошибка загрузки';
 });
 
 /* ---------- конфиг ---------- */

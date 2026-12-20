@@ -519,6 +519,7 @@
             <select id="asr-tts">
               <option value="piper" selected>Piper (локально)</option>
               <option value="yandex">Yandex (облако)</option>
+              <option value="silero">Silero (медленно)</option>
             </select>
           </label>
           <label>Роль
@@ -528,6 +529,11 @@
         <p class="muted" style="margin:6px 0 0">В режиме LLM локальные команды
            платы выполняются без обращения к модели; в LLM уходит только
            свободная речь после конца фразы. Промпт роли передаётся в system.</p>
+        <div class="row" style="margin-top:8px">
+          <button class="ghost small" id="vt-start" onclick="voiceTestStart()">▶ Тест голосов LLM</button>
+          <button class="ghost small" onclick="voiceTestCopy()">📋 Путь к отчёту</button>
+          <span class="muted" id="vt-status"></span>
+        </div>
 
         <div class="row" style="margin-top:10px">
           <span class="muted" id="asr-status"
@@ -1275,6 +1281,51 @@ async function asrLoadPrompts() {
     if (r.prompt_key) sel.value = r.prompt_key;
   } catch (e) {}
 }
+async function copyToClipboard(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+}
+
+async function voiceTestRefresh() {
+  try {
+    const r = await api('/api/assistant/voice_test/state', null, 'GET');
+    const st = document.getElementById('vt-status');
+    const btn = document.getElementById('vt-start');
+    if (btn) btn.disabled = !!r.running;
+    if (st) {
+      if (r.running) st.textContent = 'тест идёт...';
+      else if (r.report) st.textContent = 'report: ' + r.report;
+      else if (r.dir) st.textContent = 'результаты: ' + r.dir;
+      else st.textContent = 'тест ещё не запускался';
+    }
+  } catch (e) {}
+}
+async function voiceTestStart() {
+  if (!confirm('Запустить тест голосов LLM? Это несколько минут: Piper, Yandex, Silero.')) return;
+  try {
+    const r = await api('/api/assistant/voice_test/start', {});
+    const st = document.getElementById('vt-status');
+    if (!r.ok) { if (st) st.textContent = 'ошибка: ' + (r.detail || '?'); return; }
+    if (st) st.textContent = 'тест запущен';
+    voiceTestRefresh();
+  } catch (e) {}
+}
+async function voiceTestCopy() {
+  try {
+    const r = await api('/api/assistant/voice_test/state', null, 'GET');
+    const text = [r.dir, r.report].filter(Boolean).join('\n');
+    if (!text) return;
+    await copyToClipboard(text);
+    const st = document.getElementById('vt-status');
+    if (st) st.textContent = 'путь скопирован';
+  } catch (e) {}
+}
+
 async function asrPromptChange(v) {
   try {
     const r = await api('/api/llm/prompt', {key: v});
@@ -1302,6 +1353,8 @@ async function asrLoadModels() {
 }
 asrLoadModels();
 asrLoadPrompts();
+voiceTestRefresh();
+setInterval(voiceTestRefresh, 2000);
 const _promptSel = document.getElementById('asr-prompt');
 if (_promptSel) _promptSel.addEventListener('change', () => asrPromptChange(_promptSel.value));
 

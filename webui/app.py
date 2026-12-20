@@ -32,6 +32,7 @@ import argparse
 import asyncio
 import json
 import re
+import subprocess
 import shutil
 import struct
 import time
@@ -1029,6 +1030,60 @@ class AsstBody(BaseModel):
 
 
 _asst = None
+_VOICE_TEST_PROC = None
+_VOICE_TEST_DIR: Path | None = None
+_VOICE_TEST_STARTED = 0.0
+VOICE_TESTS_DIR = PROJ / "data" / "voice_tests"
+
+
+def _voice_test_state() -> dict:
+    global _VOICE_TEST_PROC, _VOICE_TEST_DIR
+    proc = _VOICE_TEST_PROC
+    running = bool(proc is not None and proc.poll() is None)
+    out_dir = _VOICE_TEST_DIR
+    if out_dir is None and VOICE_TESTS_DIR.is_dir():
+        dirs = sorted((d for d in VOICE_TESTS_DIR.iterdir() if d.is_dir()),
+                      key=lambda d: d.stat().st_mtime, reverse=True)
+        out_dir = dirs[0] if dirs else None
+    report = (out_dir / "report.md") if out_dir else None
+    log = (out_dir / "run.log") if out_dir else None
+    return {
+        "ok": True, "running": running,
+        "dir": str(out_dir) if out_dir else "",
+        "report": str(report) if report and report.is_file() else "",
+        "log": str(log) if log and log.is_file() else "",
+        "started_at": _VOICE_TEST_STARTED,
+    }
+
+
+@app.get("/api/assistant/voice_test/state")
+async def api_voice_test_state() -> dict:
+    return _voice_test_state()
+
+
+@app.post("/api/assistant/voice_test/start")
+async def api_voice_test_start() -> dict:
+    global _VOICE_TEST_PROC, _VOICE_TEST_DIR, _VOICE_TEST_STARTED
+    if _VOICE_TEST_PROC is not None and _VOICE_TEST_PROC.poll() is None:
+        return {"ok": False, "detail": "тест уже идёт",
+                **{k: v for k, v in _voice_test_state().items() if k != "ok"}}
+    out = VOICE_TESTS_DIR / time.strftime("%Y%m%d_%H%M%S")
+    out.mkdir(parents=True, exist_ok=True)
+    log = out / "run.log"
+    cmd = [sys.executable, str(PROJ / "tools" / "voice_llm_test.py"),
+           "--config", str(PROJ / "tools" / "voice_llm_test.yaml"),
+           "--out", str(out)]
+    try:
+        with log.open("ab") as f:
+            proc = subprocess.Popen(cmd, cwd=str(PROJ), stdout=f,
+                                    stderr=subprocess.STDOUT)
+    except Exception as e:                           # noqa: BLE001
+        raise HTTPException(500, f"не запустить тест: {e}")
+    _VOICE_TEST_PROC = proc
+    _VOICE_TEST_DIR = out
+    _VOICE_TEST_STARTED = time.time()
+    return {"ok": True, "dir": str(out), "report": "",
+            "running": True, "log": str(log)}
 
 
 async def _assistant_llm_chat(text: str) -> dict:
@@ -1036,13 +1091,15 @@ async def _assistant_llm_chat(text: str) -> dict:
     return await a.chat(text, action="voice_chat")
 
 
-async def _assistant_llm_speak(text: str, engine: str) -> dict:
+async def _assistant_llm_speak(text: str, engine: str, assistant=None) -> dict:
     port = await pick_port()
     if not port:
         raise RuntimeError("нет порта для озвучки")
-    if engine not in ("piper", "yandex"):
+    if engine not in ("piper", "yandex", "silero"):
         engine = "piper"
     x, src_rate = await asyncio.to_thread(synthesize, engine, text)
+    if assistant is not None:
+        assistant.llm_tts_audio_started_at = time.time()
     async with SPEAKER_LOCK:
         return await _play_samples(port, x, src_rate, "llm", engine, "llm")
 
@@ -1129,8 +1186,8 @@ async def api_assistant_settings(body: AsstBody) -> dict:
         a.llm_mode = bool(body.llm_mode)
     if body.tts_engine is not None:
         eng = str(body.tts_engine).strip().lower()
-        if eng not in ("piper", "yandex"):
-            raise HTTPException(400, "tts_engine: piper или yandex")
+        if eng not in ("piper", "yandex", "silero"):
+            raise HTTPException(400, "tts_engine: piper, yandex или silero")
         a.tts_engine = eng
     if body.record:
         a.record_path = str(OUT_DIR / "asr_self.wav")
@@ -1344,7 +1401,7 @@ async def _apply_saved_settings() -> None:
     a.screen = int(cfg.get("screen", a.screen))
     a.clipboard = bool(cfg.get("clipboard", a.clipboard))
     a.llm_mode = bool(cfg.get("llm_mode", a.llm_mode))
-    if str(cfg.get("tts_engine") or "") in ("piper", "yandex"):
+    if str(cfg.get("tts_engine") or "") in ("piper", "yandex", "silero"):
         a.tts_engine = str(cfg["tts_engine"])
     if cfg.get("model"):
         await a.set_model(str(cfg["model"]))

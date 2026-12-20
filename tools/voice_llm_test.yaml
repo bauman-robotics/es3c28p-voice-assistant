@@ -1,0 +1,42 @@
+# Конфиг автоматического теста голосового LLM.
+# Запуск: .venv/bin/python tools/voice_llm_test.py --config tools/voice_llm_test.yaml
+assistant_url: "http://127.0.0.1:8078"
+stm32_url: "http://127.0.0.1:8077"
+stm32_port: "/dev/ttyACM1"
+stm32_gain: 5
+play_volume: 65536
+
+# Голоса, которыми отвечает ассистент.
+engines:
+  - piper
+  - yandex
+  - silero
+
+prompt_key: "neutral"
+clear_history: true
+
+# Вопросы специально просят длинный ответ, чтобы проверить озвучку.
+questions:
+  - "Ответь двумя предложениями: зачем человеку нужен сон?"
+  - "Ответь двумя предложениями: как работает солнечная панель?"
+  - "Дай два совета: как меньше уставать за компьютером?"
+
+# Сколько ждать ответа и сколько писать STM32.
+record_ms: 30000
+answer_timeout_s: 36.0
+startup_wait_s: 2.5
+engine_warmup_s: 2.0
+post_answer_pause_s: 1.5
+post_answer_margin_s: 0.7
+post_answer_window_s: 1.2
+silence_rms_threshold: 600.0
+gap_min_s: 0.25
+
+# Проверка непрерывности тракта воспроизведения (тон с ESP32).
+tone_check: true
+tone_freq: 1000
+tone_sec: 3
+tone_record_ms: 6000
+tone_amp: 0.5
+
+results_dir: "data/voice_tests"

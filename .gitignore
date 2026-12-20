@@ -57,3 +57,5 @@ data/speaker_settings.json
 
 data/llm_settings.json
 data/llm_usage.jsonl
+
+data/voice_tests/

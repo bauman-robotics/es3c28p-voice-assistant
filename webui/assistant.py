@@ -171,6 +171,12 @@ class Assistant:
         self.llm_status = ""
         self.llm_reply = ""
         self.llm_error = ""
+        self.llm_started_at = 0.0
+        self.llm_answered_at = 0.0
+        self.llm_tts_started_at = 0.0
+        self.llm_tts_audio_started_at = 0.0
+        self.llm_tts_ended_at = 0.0
+        self.llm_finished_at = 0.0
         self._llm_queue = None
         self._llm_task = None
         self._loop = None
@@ -215,6 +221,12 @@ class Assistant:
             "llm_status": self.llm_status,
             "llm_reply": self.llm_reply,
             "llm_error": self.llm_error,
+            "llm_started_at": self.llm_started_at,
+            "llm_answered_at": self.llm_answered_at,
+            "llm_tts_started_at": self.llm_tts_started_at,
+            "llm_tts_audio_started_at": self.llm_tts_audio_started_at,
+            "llm_tts_ended_at": self.llm_tts_ended_at,
+            "llm_finished_at": self.llm_finished_at,
             "ops_asr_url": self.remote_url,
         }
 
@@ -315,8 +327,8 @@ class Assistant:
         if llm_mode is not None:
             self.llm_mode = bool(llm_mode)
         if tts_engine is not None:
-            if str(tts_engine) not in ("piper", "yandex"):
-                return {"ok": False, "detail": "TTS: piper или yandex"}
+            if str(tts_engine) not in ("piper", "yandex", "silero"):
+                return {"ok": False, "detail": "TTS: piper, yandex или silero"}
             self.tts_engine = str(tts_engine)
         self.grammar = None
         self.voice_cmds = []
@@ -666,16 +678,25 @@ class Assistant:
                 self.llm_status = "думаю"
                 self.llm_error = ""
                 self.llm_reply = ""
+                self.llm_started_at = time.time()
+                self.llm_answered_at = 0.0
+                self.llm_tts_started_at = 0.0
+                self.llm_tts_audio_started_at = 0.0
+                self.llm_tts_ended_at = 0.0
+                self.llm_finished_at = 0.0
                 # Пока LLM думает и TTS играет, распознавание на паузе:
                 # микрофон продолжает идти, но в Vosk блоки не отдаются.
                 self.pause()
                 try:
                     r = await self.llm_chat(text) if self.llm_chat else {}
+                    self.llm_answered_at = time.time()
                     reply = str((r or {}).get("reply") or "").strip()
                     self.llm_reply = reply
                     if reply and self.speak:
                         self.llm_status = "озвучиваю"
-                        await self.speak(reply, self.tts_engine)
+                        self.llm_tts_started_at = time.time()
+                        await self.speak(reply, self.tts_engine, self)
+                        self.llm_tts_ended_at = time.time()
                     self.llm_status = "готово"
                 except asyncio.CancelledError:
                     raise
@@ -683,9 +704,13 @@ class Assistant:
                     self.llm_error = str(e)
                     self.llm_status = "ошибка"
                 finally:
-                    self.llm_busy = False
+                    # Сначала возвращаем распознавание, и только потом снимаем
+                    # llm_busy: иначе следующий вопрос можно задать в момент,
+                    # когда recognizer ещё не пересоздан, и он потеряется.
                     if self.running:
                         self.resume()
+                    self.llm_finished_at = time.time()
+                    self.llm_busy = False
         except asyncio.CancelledError:
             raise
 

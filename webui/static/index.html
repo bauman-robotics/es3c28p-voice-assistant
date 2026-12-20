@@ -563,7 +563,7 @@
            свободная речь после конца фразы. Промпт роли передаётся в system.</p>
         <div class="row" style="margin-top:8px">
           <button class="ghost small" id="vt-start" onclick="voiceTestStart()">▶ Тест голосов LLM</button>
-          <button class="ghost small" onclick="voiceTestCopy()">📋 Путь к отчёту</button>
+          <button class="ghost small" onclick="voiceTestCopy()" title="Скопировать путь к папке результатов">📋 Путь к папке</button>
           <span class="muted" id="vt-status"></span>
         </div>
 
@@ -1331,8 +1331,10 @@ async function voiceTestRefresh() {
     if (btn) btn.disabled = !!r.running;
     if (st) {
       if (r.running) st.textContent = 'тест идёт...';
-      else if (r.report) st.textContent = 'report: ' + r.report;
-      else if (r.dir) st.textContent = 'результаты: ' + r.dir;
+      else if (r.report) {
+        const fname = r.report.split(/[\\/]/).pop();
+        st.textContent = 'отчёт: ' + fname + ' · папка: ' + r.dir;
+      } else if (r.dir) st.textContent = 'папка результатов: ' + r.dir;
       else st.textContent = 'тест ещё не запускался';
     }
   } catch (e) {}
@@ -1350,11 +1352,13 @@ async function voiceTestStart() {
 async function voiceTestCopy() {
   try {
     const r = await api('/api/assistant/voice_test/state', null, 'GET');
-    const text = [r.dir, r.report].filter(Boolean).join('\n');
-    if (!text) return;
-    await copyToClipboard(text);
+    // В проводник нужен путь к папке, без имени report.md.
+    let dir = r.dir || '';
+    if (!dir && r.report) dir = r.report.replace(/[\\/][^\\/]*$/, '');
+    if (!dir) return;
+    await copyToClipboard(dir);
     const st = document.getElementById('vt-status');
-    if (st) st.textContent = 'путь скопирован';
+    if (st) st.textContent = 'путь к папке скопирован: ' + dir;
   } catch (e) {}
 }
 

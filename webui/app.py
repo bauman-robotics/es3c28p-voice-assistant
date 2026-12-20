@@ -525,6 +525,66 @@ async def api_image_upload(file: UploadFile = File(...)) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# громкость звуковой карты хоста (для вопросов голосового теста)
+# --------------------------------------------------------------------------- #
+HOST_VOLUME_MAX = 150
+
+
+def _host_audio_state() -> dict:
+    """Текущая громкость default sink PulseAudio/PipeWire через pactl."""
+    if not shutil.which("pactl"):
+        return {"ok": False, "detail": "pactl не найден"}
+    try:
+        sink = subprocess.run(["pactl", "get-default-sink"], capture_output=True,
+                              text=True, timeout=3)
+        vol = subprocess.run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"],
+                             capture_output=True, text=True, timeout=3)
+        mute = subprocess.run(["pactl", "get-sink-mute", "@DEFAULT_SINK@"],
+                              capture_output=True, text=True, timeout=3)
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "detail": f"pactl: {e}"}
+    if vol.returncode != 0:
+        return {"ok": False, "detail": (vol.stderr or "pactl volume").strip()[-200:]}
+    m = re.search(r"/\s*(\d+)%", vol.stdout or "")
+    if not m:
+        return {"ok": False, "detail": "не удалось разобрать громкость"}
+    return {"ok": True, "sink": (sink.stdout or "").strip(),
+            "volume": int(m.group(1)),
+            "muted": "yes" in (mute.stdout or "").lower(),
+            "max": HOST_VOLUME_MAX}
+
+
+def _host_audio_set(percent: int) -> dict:
+    pct = max(0, min(HOST_VOLUME_MAX, int(percent)))
+    if not shutil.which("pactl"):
+        return {"ok": False, "detail": "pactl не найден"}
+    try:
+        subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"],
+                       capture_output=True, timeout=3)
+        r = subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{pct}%"],
+                           capture_output=True, text=True, timeout=3)
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "detail": f"pactl: {e}"}
+    if r.returncode != 0:
+        return {"ok": False, "detail": (r.stderr or "pactl set").strip()[-200:]}
+    return _host_audio_state()
+
+
+class HostVolumeBody(BaseModel):
+    volume: int
+
+
+@app.get("/api/host-audio")
+async def api_host_audio() -> dict:
+    return await asyncio.to_thread(_host_audio_state)
+
+
+@app.post("/api/host-audio/volume")
+async def api_host_audio_volume(body: HostVolumeBody) -> dict:
+    return await asyncio.to_thread(_host_audio_set, body.volume)
+
+
+# --------------------------------------------------------------------------- #
 # конфиг, сборка, прошивка
 # --------------------------------------------------------------------------- #
 

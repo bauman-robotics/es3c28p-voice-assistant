@@ -567,6 +567,16 @@
           <button class="ghost small" onclick="voiceTestCopy()" title="Скопировать путь к папке результатов">📋 Путь к папке</button>
           <span class="muted" id="vt-status"></span>
         </div>
+        <div class="row" style="margin-top:6px; align-items:center">
+          <label>🔊 Громкость аудиокарты
+            <input type="range" id="host-vol-range" min="0" max="150" step="1"
+                   value="100" oninput="hostVolInput(this.value)">
+            <input type="number" id="host-vol-num" min="0" max="150" step="1"
+                   value="100" oninput="hostVolInput(this.value)">
+            <span class="muted" id="host-vol-state">…</span>
+          </label>
+          <span class="muted">вопросы теста идут через звуковую карту</span>
+        </div>
 
         <div class="row" style="margin-top:10px">
           <span class="muted" id="asr-status"
@@ -1324,6 +1334,44 @@ async function copyToClipboard(text) {
   document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
 }
 
+function hostVolUi(v) {
+  v = Math.max(0, Math.min(150, Math.round(Number(v) || 0)));
+  const rng = document.getElementById('host-vol-range');
+  const num = document.getElementById('host-vol-num');
+  const st = document.getElementById('host-vol-state');
+  if (rng) rng.value = v;
+  if (num) num.value = v;
+  if (st) st.textContent = v + ' %';
+  return v;
+}
+
+let hostVolTimer = null;
+function hostVolInput(v) {
+  v = hostVolUi(v);
+  clearTimeout(hostVolTimer);
+  hostVolTimer = setTimeout(async () => {
+    try {
+      const r = await api('/api/host-audio/volume', {volume: v});
+      if (r.ok) hostVolUi(r.volume);
+      else {
+        const st = document.getElementById('host-vol-state');
+        if (st) st.textContent = 'ошибка: ' + (r.detail || '?');
+      }
+    } catch (e) {}
+  }, 150);
+}
+
+async function hostVolRefresh() {
+  try {
+    const r = await api('/api/host-audio', null, 'GET');
+    if (r.ok) hostVolUi(r.volume);
+    else {
+      const st = document.getElementById('host-vol-state');
+      if (st) st.textContent = 'ошибка: ' + (r.detail || '?');
+    }
+  } catch (e) {}
+}
+
 async function voiceTestRefresh() {
   try {
     const r = await api('/api/assistant/voice_test/state', null, 'GET');
@@ -1407,6 +1455,8 @@ asrLoadModels();
 asrLoadPrompts();
 voiceTestRefresh();
 setInterval(voiceTestRefresh, 2000);
+hostVolRefresh();
+setInterval(hostVolRefresh, 2000);
 plRefresh();
 setInterval(plRefresh, 500);
 const _promptSel = document.getElementById('asr-prompt');

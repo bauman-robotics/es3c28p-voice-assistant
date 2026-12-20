@@ -61,3 +61,5 @@ data/llm_usage.jsonl
 data/voice_tests/
 data/audio/
 data/stm32_mic/
+
+data/audio_progress.json

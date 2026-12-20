@@ -8,3 +8,5 @@
 2. [02_tts_benchmark.md](02_tts_benchmark.md) — скорость синтеза Piper и Silero на локальной машине и на ops.
 
 3. [03_llm_text_chat.md](03_llm_text_chat.md) — текстовый чат DeepSeek: конфиг, роль, токены.
+
+4. [04_voice_llm_audio_test.md](04_voice_llm_audio_test.md) — голосовой LLM через звуковую карту и STM32: запись, паузы, провалы.

@@ -569,9 +569,9 @@
         </div>
         <div class="row" style="margin-top:6px; align-items:center">
           <label>🔊 Громкость аудиокарты
-            <input type="range" id="host-vol-range" min="0" max="150" step="1"
+            <input type="range" id="host-vol-range" min="0" max="300" step="1"
                    value="100" oninput="hostVolInput(this.value)">
-            <input type="number" id="host-vol-num" min="0" max="150" step="1"
+            <input type="number" id="host-vol-num" min="0" max="300" step="1"
                    value="100" oninput="hostVolInput(this.value)">
             <span class="muted" id="host-vol-state">…</span>
           </label>
@@ -1335,7 +1335,7 @@ async function copyToClipboard(text) {
 }
 
 function hostVolUi(v) {
-  v = Math.max(0, Math.min(150, Math.round(Number(v) || 0)));
+  v = Math.max(0, Math.min(300, Math.round(Number(v) || 0)));
   const rng = document.getElementById('host-vol-range');
   const num = document.getElementById('host-vol-num');
   const st = document.getElementById('host-vol-state');

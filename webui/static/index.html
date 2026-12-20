@@ -873,14 +873,13 @@ setInterval(pollLog, 1200);
 async function loadImages() {
   const r = await api('/api/images', null, 'GET');
   allImages = (r.images || []).filter(i => i.src === 'photos');
-  const ug = (r.images || []).filter(i => i.src === 'photos' && i.path.startsWith('uploads'));
-  const main = allImages.filter(i => !i.path.startsWith('uploads'));
-  $('gallery').innerHTML = main.map(i =>
+  /* Загруженные файлы (uploads/...) показываем вместе с остальными. */
+  $('gallery').innerHTML = allImages.map(i =>
     `<figure data-name="${i.path}" onclick="pickImage(this, event)">
        <img class="thumb" src="/api/preview?path=${encodeURIComponent(i.path)}" alt="${i.path}">
        <figcaption>${i.path}</figcaption>
      </figure>`).join('');
-  $('imgcount').textContent = `(${main.length})`;
+  $('imgcount').textContent = `(${allImages.length})`;
 }
 
 function pickImage(fig, ev) {

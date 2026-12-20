@@ -441,6 +441,13 @@ async def api_images() -> dict:
                     out.append({"path": f.name, "full": str(f),
                                 "bytes": f.stat().st_size,
                                 "src": "photos" if d == PHOTOS else "camera"})
+    # Загруженные через интерфейс файлы лежат в data/photos/uploads; их тоже
+    # нужно показывать в галерее, иначе после загрузки картинка не выбирается.
+    if UPLOADS.is_dir():
+        for f in sorted(UPLOADS.iterdir()):
+            if f.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                out.append({"path": f"uploads/{f.name}", "full": str(f),
+                            "bytes": f.stat().st_size, "src": "photos"})
     return {"ok": True, "images": out}
 
 
@@ -467,7 +474,7 @@ async def api_image_send(body: ImageBody) -> dict:
     else:
         # ищем файл среди photos/ и data/camera
         name = Path(str(body.path)).name
-        for d in (PHOTOS, CAMERA):
+        for d in (PHOTOS, CAMERA, UPLOADS):
             if (d / name).exists():
                 payload["path"] = str(d / name)
                 break
@@ -486,7 +493,7 @@ async def api_image_play(body: PlayBody) -> dict:
     paths = []
     for p in body.images:
         name = Path(p).name
-        for d in (PHOTOS, CAMERA):
+        for d in (PHOTOS, CAMERA, UPLOADS):
             if (d / name).exists():
                 paths.append(str(d / name))
                 break

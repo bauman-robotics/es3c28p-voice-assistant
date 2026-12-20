@@ -860,6 +860,19 @@ def esp_audio_play(body: dict | None = None) -> dict:
     return r
 
 
+def esp_voice_test(action: str, body: dict | None = None) -> dict:
+    """Прокси к фоновому тесту голосов в webui ESP32."""
+    if action not in ("state", "start", "stop"):
+        return {"ok": False, "detail": "неизвестное действие voice_test"}
+    method = "GET" if action == "state" else "POST"
+    payload = None if action == "state" else (body or {})
+    try:
+        return _http_json(f"http://127.0.0.1:{ESP32_WEBUI_PORT}/api/assistant/voice_test/{action}",
+                          method, payload, timeout=30)
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "detail": f"ESP32 voice test: {e}"}
+
+
 def esp_audio_player(action: str, body: dict | None = None) -> dict:
     """Прокси к плееру аудиофайлов в webui ESP32."""
     body = body or {}
@@ -1744,6 +1757,8 @@ ROUTES = [
     ("POST", "/api/stm32/mic/latest", "скопировать последнюю запись STM32"),
     ("GET", "/api/audio/files", "список data/audio через webui ESP32"),
     ("POST", "/api/audio/play", "{name} — проиграть файл через ESP32"),
+    ("GET", "/api/assistant/voice_test/state", "состояние теста голосов"),
+    ("POST", "/api/assistant/voice_test/{start,stop}", "запуск/остановка теста"),
     ("GET", "/api/audio/player", "состояние плеера"),
     ("POST", "/api/audio/player/{play,pause,resume,stop}", "управление плеером"),
     ("POST", "/api/audio/player/seek", "{position} — перемотка в секундах"),
@@ -1870,6 +1885,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(stm32_mic_latest(self._body()))
             elif method == "GET" and path == "/api/audio/player":
                 self._send(esp_audio_player("state"))
+            elif method == "GET" and path == "/api/assistant/voice_test/state":
+                self._send(esp_voice_test("state"))
+            elif method == "POST" and path.startswith("/api/assistant/voice_test/"):
+                action = path.rsplit("/", 1)[-1]
+                self._send(esp_voice_test(action, self._body()))
             elif method == "POST" and path.startswith("/api/audio/player/"):
                 action = path.rsplit("/", 1)[-1]
                 self._send(esp_audio_player(action, self._body()))

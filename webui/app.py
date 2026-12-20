@@ -968,6 +968,10 @@ class LlmChatBody(BaseModel):
     text: str
 
 
+class LlmPromptBody(BaseModel):
+    key: str
+
+
 async def _get_llm() -> DeepSeekChat:
     global _llm
     if _llm is None:
@@ -990,6 +994,17 @@ async def api_llm_chat(body: LlmChatBody) -> dict:
         raise HTTPException(502, str(e))
 
 
+@app.post("/api/llm/prompt")
+async def api_llm_prompt(body: LlmPromptBody) -> dict:
+    a = await _get_llm()
+    try:
+        a.set_prompt(body.key)
+        a.save_settings()
+    except LLMError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, **a.state()}
+
+
 @app.post("/api/llm/clear")
 async def api_llm_clear() -> dict:
     a = await _get_llm()
@@ -1009,9 +1024,27 @@ class AsstBody(BaseModel):
     phrases: list[str] | None = None   # грамматика: распознавать только эти фразы
     model: str | None = None           # имя каталога модели в data/models
     record: bool = False               # писать в WAV то, что идёт в Vosk
+    llm_mode: bool | None = None       # свободная речь → LLM → TTS
+    tts_engine: str | None = None      # piper | yandex
 
 
 _asst = None
+
+
+async def _assistant_llm_chat(text: str) -> dict:
+    a = await _get_llm()
+    return await a.chat(text, action="voice_chat")
+
+
+async def _assistant_llm_speak(text: str, engine: str) -> dict:
+    port = await pick_port()
+    if not port:
+        raise RuntimeError("нет порта для озвучки")
+    if engine not in ("piper", "yandex"):
+        engine = "piper"
+    x, src_rate = await asyncio.to_thread(synthesize, engine, text)
+    async with SPEAKER_LOCK:
+        return await _play_samples(port, x, src_rate, "llm", engine, "llm")
 
 
 async def _get_assistant():
@@ -1023,6 +1056,8 @@ async def _get_assistant():
         if not port:
             raise HTTPException(409, "нет порта")
         _asst = Assistant(sup, port, BAUD, ASSISTANT_MODEL)
+        _asst.llm_chat = _assistant_llm_chat
+        _asst.speak = _assistant_llm_speak
     return _asst
 
 
@@ -1030,7 +1065,8 @@ async def _get_assistant():
 async def api_assistant_start(body: AsstBody) -> dict:
     a = await _get_assistant()
     return await a.start(gain=body.gain, cmds=body.cmds, screen=body.screen,
-                         clipboard=body.clipboard)
+                         clipboard=body.clipboard, llm_mode=body.llm_mode,
+                         tts_engine=body.tts_engine)
 
 
 @app.post("/api/assistant/stop")
@@ -1089,6 +1125,13 @@ async def api_assistant_settings(body: AsstBody) -> dict:
     a.gain = max(0, min(int(body.gain), 6))
     a.cmds_on = bool(body.cmds)
     a.screen = int(body.screen)
+    if body.llm_mode is not None:
+        a.llm_mode = bool(body.llm_mode)
+    if body.tts_engine is not None:
+        eng = str(body.tts_engine).strip().lower()
+        if eng not in ("piper", "yandex"):
+            raise HTTPException(400, "tts_engine: piper или yandex")
+        a.tts_engine = eng
     if body.record:
         a.record_path = str(OUT_DIR / "asr_self.wav")
     elif body.record is False and getattr(body, "record", None) is not None:
@@ -1101,7 +1144,8 @@ async def api_assistant_settings(body: AsstBody) -> dict:
         a.phrases_grammar = [str(p) for p in body.phrases if str(p).strip()]
     _asr_save(a)
     a.clipboard = bool(body.clipboard)
-    return {"ok": True, **{k: a.state()[k] for k in ("gain", "cmds_on", "screen", "clipboard")}}
+    return {"ok": True, **{k: a.state()[k] for k in (
+        "gain", "cmds_on", "screen", "clipboard", "llm_mode", "tts_engine")}}
 
 
 @app.post("/api/assistant/backend")
@@ -1160,6 +1204,7 @@ def _asr_save(a) -> None:
             "gain": a.gain, "cmds": a.cmds_on, "screen": a.screen,
             "clipboard": a.clipboard, "model": a.model_name,
             "asr_backend": a.asr_backend,
+            "llm_mode": a.llm_mode, "tts_engine": a.tts_engine,
         }, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception:                                  # noqa: BLE001
         pass
@@ -1298,6 +1343,9 @@ async def _apply_saved_settings() -> None:
     a.cmds_on = bool(cfg.get("cmds", a.cmds_on))
     a.screen = int(cfg.get("screen", a.screen))
     a.clipboard = bool(cfg.get("clipboard", a.clipboard))
+    a.llm_mode = bool(cfg.get("llm_mode", a.llm_mode))
+    if str(cfg.get("tts_engine") or "") in ("piper", "yandex"):
+        a.tts_engine = str(cfg["tts_engine"])
     if cfg.get("model"):
         await a.set_model(str(cfg["model"]))
     print(f"[asr] настройки: усиление x{1 << a.gain}, модель {a.model_name}, "

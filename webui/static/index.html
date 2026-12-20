@@ -512,6 +512,22 @@
           <button class="ghost" onclick="asrResume()">Продолжить</button>
           <button onclick="asrClear()">Очистить</button>
         </div>
+        <div class="row" style="margin-top:8px">
+          <label class="muted"><input type="checkbox" id="asr-llm">
+            общение с LLM</label>
+          <label>Голос LLM
+            <select id="asr-tts">
+              <option value="piper" selected>Piper (локально)</option>
+              <option value="yandex">Yandex (облако)</option>
+            </select>
+          </label>
+          <label>Роль
+            <select id="asr-prompt"></select>
+          </label>
+        </div>
+        <p class="muted" style="margin:6px 0 0">В режиме LLM локальные команды
+           платы выполняются без обращения к модели; в LLM уходит только
+           свободная речь после конца фразы. Промпт роли передаётся в system.</p>
 
         <div class="row" style="margin-top:10px">
           <span class="muted" id="asr-status"
@@ -558,7 +574,8 @@
       <div class="card">
         <h2>Параметры</h2>
         <p><b>Модель:</b> <code id="chat-model">deepseek-flash</code></p>
-        <p><b>Роль:</b> <code>data/prompts/voice_assistant.yaml</code></p>
+        <p><b>Роль:</b> <code id="chat-prompt">neutral</code> —
+          <code>data/prompts/voice_assistant.yaml</code></p>
         <p><b>Настройки:</b> <code>data/llm_settings.default.json</code>
            (текущие — <code>data/llm_settings.json</code>)</p>
         <p class="muted">Ответы короткие (до 250 токенов), история — последние
@@ -1068,7 +1085,17 @@ function asrRender(st) {
   if (minfo && st.asr_backend === 'ops') minfo.textContent = 'ops: Vosk small';
   if (!log) return;
 
-  if (st.loading) { st1.textContent = 'загрузка модели…'; }
+  const llmBox = document.getElementById('asr-llm');
+  if (llmBox && st.llm_mode !== undefined && document.activeElement !== llmBox) {
+    llmBox.checked = !!st.llm_mode;
+  }
+  const ttsSel = document.getElementById('asr-tts');
+  if (ttsSel && st.tts_engine && document.activeElement !== ttsSel) {
+    ttsSel.value = st.tts_engine;
+  }
+
+  if (st.llm_busy) { st1.textContent = 'LLM: ' + (st.llm_status || 'думаю') + '…'; }
+  else if (st.loading) { st1.textContent = 'загрузка модели…'; }
   else if (st.error) { st1.textContent = 'ошибка: ' + st.error; }
   else if (st.paused) { st1.textContent = 'пауза'; }
   else if (st.running && !st.ready) { st1.textContent = 'жду поток…'; }
@@ -1128,6 +1155,11 @@ function asrStats(st) {
   }
   if (st.rearms) items.push(['перевзводов', st.rearms, '']);
   if (st.clipboard) items.push(['буфер', st.clip_ok || 0, '']);
+  if (st.llm_mode) {
+    items.push(['LLM', st.llm_busy ? (st.llm_status || '…') :
+                (st.llm_error ? 'ошибка' : 'вкл'), '']);
+    if (st.llm_reply) items.push(['ответ', st.llm_reply.slice(0, 80), '']);
+  }
 
   const sig = JSON.stringify(items);
   if (box.dataset.sig === sig) return;
@@ -1186,9 +1218,12 @@ async function asrToggle() {
       const cmds = document.getElementById('asr-cmds').checked;
       const screen = Number(document.getElementById('asr-screen').value);
       const clip = document.getElementById('asr-clip').checked;
+      const llm = document.getElementById('asr-llm')?.checked || false;
+      const tts = document.getElementById('asr-tts')?.value || 'piper';
       st.textContent = 'запуск (модель грузится ~5 с)…';
       const model = document.getElementById('asr-model')?.value || null;
-      const r = await api('/api/assistant/start', {gain, cmds, screen, clipboard: clip, model});
+      const r = await api('/api/assistant/start', {gain, cmds, screen, clipboard: clip,
+                                                   model, llm_mode: llm, tts_engine: tts});
       if (!r.ok) { st.textContent = 'ошибка: ' + (r.detail || '?'); return; }
       asrTimer = true;                 /* флаг «работает», опрос уже глобальный */
       asrRender(await api('/api/assistant/state', null, 'GET'));
@@ -1218,9 +1253,35 @@ function asrSaveSettings() {
   const cmds = document.getElementById('asr-cmds').checked;
   const screen = Number(document.getElementById('asr-screen').value);
   const clip = document.getElementById('asr-clip').checked;
+  const llm = document.getElementById('asr-llm')?.checked || false;
+  const tts = document.getElementById('asr-tts')?.value || 'piper';
   const model = document.getElementById('asr-model')?.value || null;
-  api('/api/assistant/settings', {gain, cmds, screen, clipboard: clip, model}).catch(() => {});
+  api('/api/assistant/settings', {gain, cmds, screen, clipboard: clip, model,
+                                   llm_mode: llm, tts_engine: tts}).catch(() => {});
 }
+/* Роли system prompt — из data/prompts/voice_assistant.yaml */
+async function asrLoadPrompts() {
+  const sel = document.getElementById('asr-prompt');
+  if (!sel) return;
+  try {
+    const r = await api('/api/llm/state', null, 'GET');
+    sel.innerHTML = '';
+    for (const p of (r.prompts || [])) {
+      const o = document.createElement('option');
+      o.value = p.key;
+      o.textContent = p.title || p.key;
+      sel.appendChild(o);
+    }
+    if (r.prompt_key) sel.value = r.prompt_key;
+  } catch (e) {}
+}
+async function asrPromptChange(v) {
+  try {
+    const r = await api('/api/llm/prompt', {key: v});
+    if (r.ok) await asrLoadPrompts();
+  } catch (e) {}
+}
+
 /* Список моделей Vosk: каталоги в data/models (am/conf/graph) */
 async function asrLoadModels() {
   const sel = document.getElementById('asr-model');
@@ -1240,6 +1301,9 @@ async function asrLoadModels() {
   } catch (e) { /* тихо: сервер мог ещё не подняться */ }
 }
 asrLoadModels();
+asrLoadPrompts();
+const _promptSel = document.getElementById('asr-prompt');
+if (_promptSel) _promptSel.addEventListener('change', () => asrPromptChange(_promptSel.value));
 
 /* Усиление — сразу на плату (CMD:micgain), а не только в настройки */
 const _gainSel = document.getElementById('asr-gain');
@@ -1252,7 +1316,7 @@ if (_gainSel) _gainSel.addEventListener('change', async () => {
       : ('ошибка: ' + (r.detail || '?'));
 });
 
-['asr-gain', 'asr-cmds', 'asr-screen', 'asr-clip'].forEach(id => {
+['asr-gain', 'asr-cmds', 'asr-screen', 'asr-clip', 'asr-llm', 'asr-tts'].forEach(id => {
   const el = document.getElementById(id);
   if (el) el.addEventListener('change', asrSaveSettings);
 });
@@ -1529,6 +1593,8 @@ function chatRender(st) {
   }
   const model = document.getElementById('chat-model');
   if (model && st.model) model.textContent = st.model;
+  const prompt = document.getElementById('chat-prompt');
+  if (prompt && st.prompt_key) prompt.textContent = st.prompt_key;
   const stt = document.getElementById('chat-status');
   if (stt && !chatBusy) stt.textContent = st.available ? 'готов' : 'нет ключа';
 }

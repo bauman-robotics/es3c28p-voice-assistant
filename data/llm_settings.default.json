@@ -7,5 +7,5 @@
   "history_turns": 6,
   "thinking_disabled": true,
   "prompt_file": "data/prompts/voice_assistant.yaml",
-  "prompt_key": "voice_assistant"
+  "prompt_key": "neutral"
 }

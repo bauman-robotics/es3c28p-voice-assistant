@@ -486,3 +486,16 @@
   `uploads/2026-12-19_21-27.png`: 149760 Б, 139 чанков, 0.357 с.
 - В логах до фикса не было POST /api/image/send: браузер не отправлял запрос,
   потому что загруженный файл не был выбран/не отображался в галерее.
+
+### 2026-12-20 — голосовой LLM-режим и роли
+- Вкладка «Ассистент»: чекбокс «Общение с LLM», выбор TTS (Piper/Yandex),
+  выбор роли из `data/prompts/voice_assistant.yaml` (neutral/ironic/friendly).
+- Свободная речь после конца фразы → DeepSeek → TTS; локальные команды
+  выполняются без LLM; на время LLM/TTS ASR ставится на паузу.
+- System prompt выбранной роли передаётся в каждом запросе; промпт общий
+  с текстовым чатом.
+- `/api/llm/state` показывает `prompts`, `/api/llm/prompt` меняет роль.
+- `Assistant.state` показывает `llm_mode`, `tts_engine`, `llm_busy`,
+  `llm_reply`, `llm_error`.
+- Проверено: friendly prompt → ответ DeepSeek; fake LLM/TTS loop;
+  настройки assistant: llm_mode/tts_engine сохраняются.

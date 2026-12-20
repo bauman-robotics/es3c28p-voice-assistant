@@ -52,7 +52,7 @@ def _load_settings() -> dict[str, Any]:
         "history_turns": 6,
         "thinking_disabled": True,
         "prompt_file": "data/prompts/voice_assistant.yaml",
-        "prompt_key": "voice_assistant",
+        "prompt_key": "neutral",
     }
     for path in (SETTINGS_DEFAULT, SETTINGS):
         try:
@@ -64,11 +64,21 @@ def _load_settings() -> dict[str, Any]:
     return out
 
 
+def _load_prompt_variants(settings: dict[str, Any]) -> list[dict[str, str]]:
+    path = PROJ / str(settings["prompt_file"])
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        variants = data.get("prompt_variants") or {}
+        return [{"key": str(k), "title": str(v)} for k, v in variants.items()]
+    except Exception:                                # noqa: BLE001
+        return []
+
+
 def _load_system(settings: dict[str, Any]) -> str:
     path = PROJ / str(settings["prompt_file"])
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        section = data.get(settings["prompt_key"]) or {}
+        section = data.get(settings["prompt_key"]) or data.get("neutral") or {}
         text = str(section.get("system") or "").strip()
     except Exception as e:                           # noqa: BLE001
         raise LLMError(f"не прочитан промпт {path}: {e}") from e
@@ -80,6 +90,10 @@ def _load_system(settings: dict[str, Any]) -> str:
 class DeepSeekChat:
     def __init__(self) -> None:
         self.settings = _load_settings()
+        self.prompts = _load_prompt_variants(self.settings)
+        if self.prompts and not any(
+                p["key"] == self.settings.get("prompt_key") for p in self.prompts):
+            self.settings["prompt_key"] = self.prompts[0]["key"]
         self.system = _load_system(self.settings)
         self.key = _read_env().get("DEEPSEEK_API_KEY", "")
         self.history: list[dict[str, str]] = []
@@ -95,6 +109,7 @@ class DeepSeekChat:
             "ok": True, "available": bool(self.key),
             "model": self.settings["model"],
             "prompt_key": self.settings["prompt_key"],
+            "prompts": self.prompts,
             "max_tokens": self.settings["max_tokens"],
             "history_turns": self.settings["history_turns"],
             "history": self.history[-self.settings["history_turns"] * 2:],
@@ -104,10 +119,25 @@ class DeepSeekChat:
     def clear(self) -> None:
         self.history.clear()
 
-    def _log_usage(self, usage: dict, elapsed_ms: int, status: str) -> None:
+    def set_prompt(self, key: str) -> str:
+        key = (key or "").strip()
+        valid = {p["key"] for p in self.prompts}
+        if key not in valid:
+            raise LLMError(f"неизвестная роль: {key!r}")
+        self.settings["prompt_key"] = key
+        self.system = _load_system(self.settings)
+        return key
+
+    def save_settings(self) -> None:
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS.write_text(json.dumps(self.settings, ensure_ascii=False, indent=1),
+                            encoding="utf-8")
+
+    def _log_usage(self, usage: dict, elapsed_ms: int, status: str,
+                   action: str = "text_chat") -> None:
         entry = {
             "ts": datetime.now(timezone.utc).isoformat(),
-            "action": "text_chat",
+            "action": action,
             "model": self.settings["model"],
             "prompt_tokens": int(usage.get("prompt_tokens") or 0),
             "completion_tokens": int(usage.get("completion_tokens") or 0),
@@ -123,7 +153,7 @@ class DeepSeekChat:
         except Exception:                                # noqa: BLE001
             pass
 
-    async def chat(self, text: str) -> dict[str, Any]:
+    async def chat(self, text: str, action: str = "text_chat") -> dict[str, Any]:
         text = text.strip()
         if not text:
             raise LLMError("пустое сообщение")
@@ -164,16 +194,16 @@ class DeepSeekChat:
                 err = data.get("error") if isinstance(data, dict) else None
                 if isinstance(err, dict):
                     err = err.get("message") or str(err)
-                self._log_usage({}, elapsed_ms, "http_error")
+                self._log_usage({}, elapsed_ms, "http_error", action)
                 raise LLMError(f"DeepSeek: HTTP {r.status_code}: {err or r.text[:300]}")
             choices = data.get("choices") or []
             if not choices:
-                self._log_usage({}, elapsed_ms, "empty")
+                self._log_usage({}, elapsed_ms, "empty", action)
                 raise LLMError("DeepSeek: пустой ответ")
             message = (choices[0].get("message") or {})
             reply = str(message.get("content") or "").strip()
             if not reply:
-                self._log_usage({}, elapsed_ms, "empty_text")
+                self._log_usage({}, elapsed_ms, "empty_text", action)
                 raise LLMError("DeepSeek: пустой текст ответа")
             usage = data.get("usage") or {}
             # сохраняем только короткую историю
@@ -186,7 +216,7 @@ class DeepSeekChat:
                 self.totals[k] += int(usage.get(k) or 0)
             reasoning = int((usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)
             self.totals["reasoning_tokens"] += reasoning
-            self._log_usage(usage, elapsed_ms, "ok")
+            self._log_usage(usage, elapsed_ms, "ok", action)
             return {"ok": True, "reply": reply, "model": self.settings["model"],
                     "usage": usage, "elapsed_ms": elapsed_ms,
                     "history": self.history[-max_turns * 2:]}

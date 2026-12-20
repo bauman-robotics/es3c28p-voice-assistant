@@ -162,6 +162,18 @@ class Assistant:
         self._outbox = []        # что отправить плате (из _feed нельзя звать asyncio)
         self.screen = 2          # 0 — не трогать, 1 — визуализация, 2 — текст
         self.asr_backend = "local"   # local | ops
+        # Голосовой LLM-режим: локальные команды — локально, свободная речь — в LLM.
+        self.llm_mode = False
+        self.tts_engine = "piper"     # piper | yandex
+        self.llm_chat = None          # async callback(text) -> {"reply": ...}
+        self.speak = None             # async callback(text, engine) -> dict
+        self.llm_busy = False
+        self.llm_status = ""
+        self.llm_reply = ""
+        self.llm_error = ""
+        self._llm_queue = None
+        self._llm_task = None
+        self._loop = None
         self.remote_url = OPS_ASR_URL
         self._remote_sid = None
         self._remote_client = None
@@ -197,6 +209,12 @@ class Assistant:
             "rate": BOARD_RATE,
             "model": self._model_path.name,   # что реально загружено
             "asr_backend": self.asr_backend,
+            "llm_mode": self.llm_mode,
+            "tts_engine": self.tts_engine,
+            "llm_busy": self.llm_busy,
+            "llm_status": self.llm_status,
+            "llm_reply": self.llm_reply,
+            "llm_error": self.llm_error,
             "ops_asr_url": self.remote_url,
         }
 
@@ -255,18 +273,21 @@ class Assistant:
 
     async def start(self, gain=None, cmds=None, screen=None,
                     voice_chat=None, clipboard=None, phrases=None,
-                    model=None, record=None, asr_backend=None) -> dict:
+                    model=None, record=None, asr_backend=None,
+                    llm_mode=None, tts_engine=None) -> dict:
         """Запуск под замком: сторож экрана и кнопка GUI могут стартовать
         одновременно, и два Vosk/две ops-сессии мешали друг другу."""
         async with self._start_lock:
             return await self._start_locked(
                 gain=gain, cmds=cmds, screen=screen, voice_chat=voice_chat,
                 clipboard=clipboard, phrases=phrases, model=model,
-                record=record, asr_backend=asr_backend)
+                record=record, asr_backend=asr_backend,
+                llm_mode=llm_mode, tts_engine=tts_engine)
 
     async def _start_locked(self, gain=None, cmds=None, screen=None,
                             voice_chat=None, clipboard=None, phrases=None,
-                            model=None, record=None, asr_backend=None) -> dict:
+                            model=None, record=None, asr_backend=None,
+                            llm_mode=None, tts_engine=None) -> dict:
         if self.running:
             return {"ok": True, "detail": "уже работает"}
         if gain is not None:
@@ -291,6 +312,12 @@ class Assistant:
             if str(asr_backend) not in ("local", "ops"):
                 return {"ok": False, "detail": "ASR: local или ops"}
             self.asr_backend = str(asr_backend)
+        if llm_mode is not None:
+            self.llm_mode = bool(llm_mode)
+        if tts_engine is not None:
+            if str(tts_engine) not in ("piper", "yandex"):
+                return {"ok": False, "detail": "TTS: piper или yandex"}
+            self.tts_engine = str(tts_engine)
         self.grammar = None
         self.voice_cmds = []
         if self.phrases_grammar:
@@ -390,6 +417,13 @@ class Assistant:
             pass
 
         self.running = True
+        self._loop = asyncio.get_running_loop()
+        self._llm_queue = asyncio.Queue(maxsize=8)
+        self.llm_busy = False
+        self.llm_status = ""
+        self.llm_error = ""
+        if self._llm_task is None or self._llm_task.done():
+            self._llm_task = asyncio.create_task(self._llm_loop())
         self._task = asyncio.create_task(self._run())
         return {"ok": True, "gain": self.gain, "screen": self.screen}
 
@@ -401,6 +435,16 @@ class Assistant:
         (когда «Стоп» нажали в GUI)."""
         self.running = False
         self.paused = False
+        self.llm_busy = False
+        self.llm_status = ""
+        if self._llm_task is not None:
+            self._llm_task.cancel()
+            try:
+                await self._llm_task
+            except (asyncio.CancelledError, Exception):   # noqa: BLE001
+                pass
+            self._llm_task = None
+        self._llm_queue = None
         self._stop_worker()
         if self.asr_backend == "ops":
             try:
@@ -599,9 +643,55 @@ class Assistant:
         except Exception:                        # noqa: BLE001
             pass
 
+    def _enqueue_llm(self, text: str) -> None:
+        if not self.llm_mode or self._llm_queue is None:
+            return
+        try:
+            self._llm_queue.put_nowait(text)
+        except asyncio.QueueFull:
+            self.llm_error = "LLM: очередь переполнена"
+
+    async def _llm_loop(self) -> None:
+        """Обработка свободной речи: LLM → TTS. Локальные команды сюда не идут."""
+        try:
+            while self.running:
+                q = self._llm_queue
+                if q is None:
+                    await asyncio.sleep(0.2)
+                    continue
+                text = await q.get()
+                if not self.llm_mode:
+                    continue
+                self.llm_busy = True
+                self.llm_status = "думаю"
+                self.llm_error = ""
+                self.llm_reply = ""
+                # Пока LLM думает и TTS играет, распознавание на паузе:
+                # микрофон продолжает идти, но в Vosk блоки не отдаются.
+                self.pause()
+                try:
+                    r = await self.llm_chat(text) if self.llm_chat else {}
+                    reply = str((r or {}).get("reply") or "").strip()
+                    self.llm_reply = reply
+                    if reply and self.speak:
+                        self.llm_status = "озвучиваю"
+                        await self.speak(reply, self.tts_engine)
+                    self.llm_status = "готово"
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:                  # noqa: BLE001
+                    self.llm_error = str(e)
+                    self.llm_status = "ошибка"
+                finally:
+                    self.llm_busy = False
+                    if self.running:
+                        self.resume()
+        except asyncio.CancelledError:
+            raise
+
     def _add_phrase(self, text: str) -> None:
         word, cmd = (None, None)
-        if self.cmds_on:
+        if self.cmds_on or self.llm_mode:
             word, cmd = match_command(text)
         self.phrases.append({"text": text, "t": time.strftime("%H:%M:%S"),
                              "cmd": cmd})
@@ -619,6 +709,13 @@ class Assistant:
             self._outbox.append(text)
         if cmd:
             self._outbox.append(cmd)
+        elif self.llm_mode and text and self._llm_queue is not None \
+                and self._loop is not None:
+            # _add_phrase может вызываться из потока Vosk — будим event loop.
+            try:
+                self._loop.call_soon_threadsafe(self._enqueue_llm, text)
+            except RuntimeError:
+                pass
 
     # ------------------------------------------------------------------
     async def _run(self) -> None:

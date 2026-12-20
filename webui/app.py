@@ -64,6 +64,10 @@ MIC_DIR = PROJ / "data" / "mic"
 ASSISTANT_MODEL = PROJ / "data" / "models" / "vosk-model-small-ru-0.22"
 PHRASES_DIR = PROJ / "data" / "phrases"
 PHRASES_JSON = PHRASES_DIR / "phrases.json"
+AUDIO_DIR = PROJ / "data" / "audio"
+AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+AUDIO_EXT = {".wav", ".mp3", ".ogg", ".opus", ".flac", ".m4a", ".aac"}
+MAX_AUDIO_BYTES = 50 * 1024 * 1024
 SPEAKER_CFG = PROJ / "data" / "speaker_settings.json"
 SPEAKER_DEFAULTS = PROJ / "data" / "speaker_settings.default.json"
 SPEAKER_ENGINES = ("piper", "yandex", "silero")
@@ -323,6 +327,9 @@ async def api_state() -> dict:
                      for k, v in CFG_EDITABLE.items()},
         "images": len(list(PHOTOS.glob("*.jpg")) + list(PHOTOS.glob("*.png"))),
         "mic_dir": str(MIC_DIR.resolve()),
+        "audio_dir": str(AUDIO_DIR.resolve()),
+        "audio_files": len([p for p in AUDIO_DIR.iterdir()
+                            if p.is_file() and p.suffix.lower() in AUDIO_EXT]),
     }
 
 
@@ -703,7 +710,11 @@ async def _send_audio(port: str, pcm: bytes, rate: int) -> None:
     if not r.get("ok", False):
         raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
     chunks = [pcm[i:i + 4096] for i in range(0, len(pcm), 4096)]
-    prebuffer = 4
+    # 16 КБ данных = 8192 отсчётов = 341 мс при 24 кГц. Прежние 4 пачки
+    # давали запас меньше половины кольца платы и на длинных фразах
+    # заканчивались провалами на стыках HTTP-запросов. 7 пачек заполняют
+    # почти всё кольцо (16 384 отсчёта = 683 мс).
+    prebuffer = 7
     for idx, chunk in enumerate(chunks):
         frames = []
         for j in range(0, len(chunk), 1024):
@@ -716,7 +727,10 @@ async def _send_audio(port: str, pcm: bytes, rate: int) -> None:
             raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
         elapsed = time.monotonic() - t0
         if idx >= prebuffer:
-            await asyncio.sleep(max(0.0, (len(chunk) / 2.0) / rate - elapsed))
+            # Небольшой запас 2%: при 12% плата не успевала разбирать
+            # USB-пачки, и длинная фраза могла оборваться. 2% компенсируют
+            # накопление задержек sleep,но не переполняют приёмное кольцо.
+            await asyncio.sleep(max(0.0, (len(chunk) / 2.0) / rate * 0.98 - elapsed))
     end = _audio_frame(bytes([0x09]))
     r = await sup("POST", "/api/uart/write",
                   {"port": port, "baud": BAUD, "hex": end.hex()}, timeout=30)
@@ -756,6 +770,90 @@ async def _play_samples(port: str, x, src_rate: int, phrase_id: str,
     return {"ok": True, "id": phrase_id, "engine": engine, "source": source,
             "rate": board_rate, "samples": len(x),
             "sec": round(len(x) / board_rate, 2)}
+
+
+@app.get("/api/audio/files")
+async def api_audio_files() -> dict:
+    """Файлы в data/audio для выбора и воспроизведения на ESP32."""
+    files = []
+    if AUDIO_DIR.is_dir():
+        for p in sorted(AUDIO_DIR.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+            if not p.is_file() or p.suffix.lower() not in AUDIO_EXT:
+                continue
+            st = p.stat()
+            files.append({"name": p.name, "bytes": st.st_size,
+                          "mtime": round(st.st_mtime, 3)})
+    return {"ok": True, "dir": str(AUDIO_DIR), "files": files}
+
+
+@app.post("/api/audio/upload")
+async def api_audio_upload(file: UploadFile = File(...)) -> dict:
+    """Загрузить WAV/MP3/OGG/FLAC в data/audio. Имя сохраняется, при
+    совпадении добавляется _2, _3..."""
+    raw_name = Path(file.filename or "audio.wav").name
+    ext = Path(raw_name).suffix.lower()
+    if ext not in AUDIO_EXT:
+        raise HTTPException(400, "поддерживаются: " + ", ".join(sorted(AUDIO_EXT)))
+    stem = re.sub(r"[^\w.\-]+", "_", Path(raw_name).stem).strip("._") or "audio"
+    name = stem + ext
+    n = 2
+    while (AUDIO_DIR / name).exists():
+        name = f"{stem}_{n}{ext}"
+        n += 1
+    data = await file.read(MAX_AUDIO_BYTES + 1)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(413, "файл больше 50 МБ")
+    if not data:
+        raise HTTPException(400, "пустой файл")
+    dst = AUDIO_DIR / name
+    dst.write_bytes(data)
+    return {"ok": True, "name": name, "bytes": len(data)}
+
+
+def _decode_audio_file(path: Path):
+    """Декодировать файл в PCM s16le mono. WAV читаем сами, остальное — ffmpeg."""
+    if path.suffix.lower() == ".wav":
+        try:
+            return _load_wav(path)
+        except Exception:
+            pass
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(400, "для не-WAV файлов нужен ffmpeg")
+    import numpy as np
+    r = subprocess.run(
+        [ffmpeg, "-nostdin", "-v", "error", "-i", str(path),
+         "-ac", "1", "-ar", "24000", "-f", "s16le", "pipe:1"],
+        capture_output=True, timeout=180)
+    if r.returncode != 0 or not r.stdout:
+        err = (r.stderr or b"").decode("utf-8", "replace")[-300:]
+        raise HTTPException(400, "не удалось декодировать аудио: " + (err or "ошибка"))
+    x = np.frombuffer(r.stdout, dtype="<i2").astype(np.int16)
+    return x, 24000
+
+
+class AudioPlayBody(BaseModel):
+    name: str
+
+
+@app.post("/api/audio/play")
+async def api_audio_play(body: AudioPlayBody) -> dict:
+    """Проиграть выбранный файл из data/audio через динамик ESP32."""
+    name = Path(body.name or "").name
+    path = AUDIO_DIR / name
+    if not name or not path.is_file():
+        raise HTTPException(404, "аудиофайл не найден")
+    if path.resolve().parent != AUDIO_DIR.resolve():
+        raise HTTPException(400, "недопустимый путь")
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта ESP32")
+    x, src_rate = await asyncio.to_thread(_decode_audio_file, path)
+    if len(x) == 0:
+        raise HTTPException(400, "пустое аудио")
+    async with SPEAKER_LOCK:
+        return await _play_samples(port, x, src_rate, path.name,
+                                   "file", "audio-file")
 
 
 @app.get("/api/speaker/settings")

@@ -50,6 +50,9 @@ PIDFILE = HERE / "run" / (f"supervisor-{INSTANCE}.pid" if INSTANCE else "supervi
 STM32_PROJECT = Path(os.environ.get(
     "STM32_PROJECT", "/home/ypc/projects/31_Dsh_ili9341_stm32f411"))
 STM32_WEBUI_PORT = int(os.environ.get("STM32_WEBUI_PORT", "8077"))
+ESP32_WEBUI_PORT = int(os.environ.get("ESP32_WEBUI_PORT", "8078"))
+STM32_MIC_DIR = STM32_PROJECT / "data" / "mic"
+REMOTE_MIC_DIR = PROJ / "data" / "stm32_mic"
 
 # Профиль платы: для ESP32 доступны IDF-сборка/прошивка, для STM32 пока
 # только UART/ST-Link/окно (сборка и прошивка STM32 отключены).
@@ -783,6 +786,78 @@ def board_services_status() -> dict:
             },
         },
     }
+
+
+def stm32_mic_record(body: dict | None = None) -> dict:
+    """Записать микрофон STM32 через его webui (запись идёт в проект 31).
+
+    Нужен агенту, чтобы не обращаться к /dev и к каталогу вне workspace.
+    """
+    body = body or {}
+    ms = int(body.get("ms") or 5000)
+    try:
+        r = _http_json(
+            f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/mic/record",
+            "POST", {"ms": ms, "gain": int(body.get("gain") or 5)},
+            timeout=max(30.0, ms / 1000.0 + 30.0))
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "detail": f"STM32 mic: {e}"}
+    if r.get("ok"):
+        log_event("stm32/mic/record", True, str(r.get("file") or ""))
+    else:
+        log_event("stm32/mic/record", False, str(r.get("detail") or "")[-300:])
+    return r
+
+
+def stm32_mic_fetch(body: dict | None = None) -> dict:
+    """Скопировать запись STM32 из проекта 31 в data/stm32_mic проекта."""
+    body = body or {}
+    name = Path(str(body.get("name") or "")).name
+    if not name or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        return {"ok": False, "detail": "недопустимое имя записи"}
+    src = STM32_MIC_DIR / name
+    if not src.is_file():
+        return {"ok": False, "detail": f"нет записи {name}"}
+    REMOTE_MIC_DIR.mkdir(parents=True, exist_ok=True)
+    dst = REMOTE_MIC_DIR / name
+    shutil.copy2(src, dst)
+    log_event("stm32/mic/fetch", True, name)
+    return {"ok": True, "name": name, "path": str(dst),
+            "bytes": dst.stat().st_size}
+
+
+def stm32_mic_latest(body: dict | None = None) -> dict:
+    """Найти последнюю запись STM32 и скопировать её в workspace."""
+    if not STM32_MIC_DIR.is_dir():
+        return {"ok": False, "detail": "нет каталога записей STM32"}
+    files = sorted((p for p in STM32_MIC_DIR.iterdir()
+                    if p.is_file() and p.suffix.lower() == ".wav"),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    if not files:
+        return {"ok": False, "detail": "записей нет"}
+    return stm32_mic_fetch({"name": files[0].name})
+
+
+def esp_audio_files() -> dict:
+    """Список файлов data/audio через webui ESP32 (для агента)."""
+    try:
+        return _http_json(f"http://127.0.0.1:{ESP32_WEBUI_PORT}/api/audio/files",
+                          "GET", timeout=15)
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "detail": f"ESP32 audio: {e}"}
+
+
+def esp_audio_play(body: dict | None = None) -> dict:
+    """Проиграть выбранный файл data/audio через ESP32."""
+    body = body or {}
+    try:
+        r = _http_json(f"http://127.0.0.1:{ESP32_WEBUI_PORT}/api/audio/play",
+                       "POST", {"name": str(body.get("name") or "")},
+                       timeout=300)
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "detail": f"ESP32 audio: {e}"}
+    log_event("audio/play", bool(r.get("ok")), str(body.get("name") or ""))
+    return r
 
 
 def close_board_windows() -> dict:
@@ -1648,6 +1723,11 @@ ROUTES = [
     ("GET", "/api/logic/status", "логический анализатор: sigrok-cli, прошивка, устройства"),
     ("POST", "/api/logic/capture", "{samplerate,samples,channels} — снять цифровые каналы в CSV"),
     ("POST", "/api/uart/write", "{port,text,baud} — записать байты в порт"),
+    ("POST", "/api/stm32/mic/record", "{ms,gain} — записать микрофон STM32"),
+    ("POST", "/api/stm32/mic/fetch", "{name} — скопировать запись STM32 в workspace"),
+    ("POST", "/api/stm32/mic/latest", "скопировать последнюю запись STM32"),
+    ("GET", "/api/audio/files", "список data/audio через webui ESP32"),
+    ("POST", "/api/audio/play", "{name} — проиграть файл через ESP32"),
     ("POST", "/api/uart/pull", "{port,baud,from} — забрать накопленное с смещения"),
     ("POST", "/api/build", "сборка ESP-IDF (02_firmware/scripts/1_build.sh)"),
     ("POST", "/api/flash", "{build,port?} — собрать и прошить ESP32 через USB"),
@@ -1763,6 +1843,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(debug_close())
             elif method == "POST" and path == "/api/stlink/reset":
                 self._send(stlink_reset(self._body()))
+            elif method == "POST" and path == "/api/stm32/mic/record":
+                self._send(stm32_mic_record(self._body()))
+            elif method == "POST" and path == "/api/stm32/mic/fetch":
+                self._send(stm32_mic_fetch(self._body()))
+            elif method == "POST" and path == "/api/stm32/mic/latest":
+                self._send(stm32_mic_latest(self._body()))
+            elif method == "GET" and path == "/api/audio/files":
+                self._send(esp_audio_files())
+            elif method == "POST" and path == "/api/audio/play":
+                self._send(esp_audio_play(self._body()))
             elif method == "POST" and path == "/api/uart/pull":
                 self._send(uart_pull(self._body()))
             elif method == "POST" and path == "/api/uart/write":

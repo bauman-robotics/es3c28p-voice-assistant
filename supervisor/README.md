@@ -65,3 +65,12 @@ fallback `CMD:micseq`). Порты в webui выбираются автомат�
 Для `/dev/ttyACM*` baud не входит в ключ фонового читателя: повторное
 обращение с другим baud не создаёт второго читателя и не делит поток.
 Локальный ESP-IDF тулчейн: `.espressif/`, кэш компонентов — `.cache/component_manager/`.
+
+
+### Маршруты для работы с аудио
+
+- `POST /api/stm32/mic/record {ms,gain}` — запись микрофона STM32 через webui :8077;
+- `POST /api/stm32/mic/latest` — скопировать последнюю запись STM32 в `data/stm32_mic/`;
+- `POST /api/stm32/mic/fetch {name}` — скопировать конкретную запись в workspace;
+- `GET /api/audio/files` — список файлов `data/audio` через webui ESP32;
+- `POST /api/audio/play {name}` — проиграть выбранный файл через ESP32.

@@ -52,6 +52,7 @@ static volatile uint32_t s_ht;
 static volatile uint32_t s_tc;
 static volatile uint32_t s_frames_sent;
 static volatile uint32_t s_frames_dropped;
+static volatile uint32_t s_play_underruns;
 
 static int16_t s_level_buf[LEVEL_BUF_SIZE];
 static volatile int s_level_pos;
@@ -637,6 +638,7 @@ bool audio_play_begin(int rate)
     s_play_count = 0;
     s_play_eof = false;
     s_play_active = true;
+    s_play_underruns = 0;
     xSemaphoreGive(s_play_lock);
     return true;
 }
@@ -715,10 +717,15 @@ static void stream_task(void *arg)
                 s_play_active = false;
                 s_play_eof = false;
                 finished = true;
+            } else if (n == 0 && !s_play_eof) {
+                s_play_underruns++;
             }
         }
         xSemaphoreGive(s_play_lock);
         if (finished) {
+            if (s_play_underruns) {
+                ESP_LOGW(TAG, "play underruns=%lu", (unsigned long)s_play_underruns);
+            }
             if (s_pa_timer) {
                 esp_timer_stop(s_pa_timer);
             }

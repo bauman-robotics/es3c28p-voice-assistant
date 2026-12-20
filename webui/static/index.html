@@ -445,6 +445,19 @@
         </div>
 
         <div id="spk-phrases" class="row" style="margin-top:14px"></div>
+        <div class="row" style="margin-top:12px">
+          <button class="ghost" onclick="spkPickAudio()">📁 Выбрать аудиофайл…</button>
+          <input type="file" id="spk-audio-file" style="display:none"
+                 accept=".wav,.mp3,.ogg,.opus,.flac,.m4a,.aac"
+                 onchange="spkUploadAudio()">
+          <select id="spk-audio-list" style="min-width:220px"></select>
+          <button class="ghost" onclick="spkRefreshAudio()">Обновить</button>
+          <button id="spk-audio-play" onclick="spkPlayAudio()">▶ Воспроизвести на ESP32</button>
+          <span class="muted" id="spk-audio-state"></span>
+        </div>
+        <p class="muted" style="margin:4px 0 0">Файл загружается в
+          <code>data/audio/</code>; WAV/MP3/OGG/FLAC декодируются в PCM и
+          играются через тот же протокол AUDIO_BEGIN/DATA/END.</p>
         <div class="row" style="margin-top:8px">
           <button id="spk-tone" onclick="spkTone()">Синус 1 кГц (плата)</button>
           <button class="ghost" id="spk-stop" onclick="spkStop()">Стоп</button>
@@ -650,7 +663,7 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   });
   if (t.dataset.tab === 'img') loadImages();
   if (t.dataset.tab === 'mic') { micRefresh(); audioRefresh(); }
-  if (t.dataset.tab === 'spk') { spkLoadPhrases(); spkLoadSettings(); }
+  if (t.dataset.tab === 'spk') { spkLoadPhrases(); spkLoadSettings(); spkRefreshAudio(); }
   if (t.dataset.tab === 'chat') chatRefresh();
   if (t.dataset.tab === 'cam') loadState();
   if (t.dataset.tab === 'ref') loadCommands();
@@ -1562,6 +1575,66 @@ async function spkLoadPhrases() {
     ).join('') || '<span class="muted">фразы не найдены</span>';
   } catch (e) {
     box.innerHTML = '<span class="muted">ошибка загрузки фраз</span>';
+  }
+}
+
+async function spkRefreshAudio(selectName) {
+  const sel = document.getElementById('spk-audio-list');
+  const st = document.getElementById('spk-audio-state');
+  if (!sel) return;
+  try {
+    const r = await api('/api/audio/files', null, 'GET');
+    const files = r.files || [];
+    sel.innerHTML = files.length
+      ? files.map(f => `<option value="${f.name.replace(/"/g, '&quot;')}">${f.name}</option>`).join('')
+      : '<option value="">нет аудиофайлов</option>';
+    if (selectName) sel.value = selectName;
+    if (st && !files.length) st.textContent = 'выберите файл (WAV/MP3/OGG/FLAC)';
+  } catch (e) {
+    if (st) st.textContent = 'ошибка списка аудио';
+  }
+}
+
+function spkPickAudio() {
+  const inp = document.getElementById('spk-audio-file');
+  if (inp) inp.click();
+}
+
+async function spkUploadAudio() {
+  const inp = document.getElementById('spk-audio-file');
+  const st = document.getElementById('spk-audio-state');
+  const f = inp && inp.files && inp.files[0];
+  if (!f) return;
+  if (st) st.textContent = 'загрузка ' + f.name + '…';
+  const fd = new FormData();
+  fd.append('file', f);
+  try {
+    const r = await fetch('/api/audio/upload', {method: 'POST', body: fd})
+      .then(x => x.json());
+    if (!r.ok) { if (st) st.textContent = 'ошибка: ' + (r.detail || '?'); return; }
+    if (st) st.textContent = 'загружено: ' + r.name;
+    await spkRefreshAudio(r.name);
+    if (inp) inp.value = '';
+  } catch (e) {
+    if (st) st.textContent = 'ошибка загрузки';
+  }
+}
+
+async function spkPlayAudio() {
+  const sel = document.getElementById('spk-audio-list');
+  const st = document.getElementById('spk-audio-state');
+  const name = sel ? sel.value : '';
+  if (!name) { if (st) st.textContent = 'сначала выберите файл'; return; }
+  if (st) st.textContent = 'играет: ' + name + '…';
+  try {
+    const r = await api('/api/audio/play', {name});
+    if (st) {
+      if (!r.ok) st.textContent = 'ошибка: ' + (r.detail || '?');
+      else st.textContent = 'играет на ESP32: ' + name +
+        ' (' + r.sec + ' с, ' + r.rate + ' Гц)';
+    }
+  } catch (e) {
+    if (st) st.textContent = 'ошибка связи';
   }
 }
 

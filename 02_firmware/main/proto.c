@@ -543,7 +543,7 @@ static void handle_line(const char *line)
 static void rx_task(void *arg)
 {
     (void)arg;
-    uint8_t buf[512];
+    uint8_t buf[1024];
     while (1) {
         int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(100));
         if (n <= 0) {
@@ -584,8 +584,11 @@ void proto_init(void)
 {
     s_tx_mutex = xSemaphoreCreateMutex();
     usb_serial_jtag_driver_config_t cfg = {
-        .rx_buffer_size = 4096,
-        .tx_buffer_size = 4096,
+        /* Хост присылает AUDIO_DATA пачками по 4 КБ, а COBS добавляет
+           служебные байты. При rx_buffer_size=4096 пачка не помещалась
+           в приёмное кольцо, и на длинных фразах терялись куски звука. */
+        .rx_buffer_size = 16384,
+        .tx_buffer_size = 8192,
     };
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&cfg));
     s_bin_len = 0;

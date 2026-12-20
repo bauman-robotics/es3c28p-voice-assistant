@@ -458,6 +458,25 @@
         <p class="muted" style="margin:4px 0 0">Файл загружается в
           <code>data/audio/</code>; WAV/MP3/OGG/FLAC декодируются в PCM и
           играются через тот же протокол AUDIO_BEGIN/DATA/END.</p>
+        <div class="row" style="margin-top:10px; align-items:center">
+          <button class="ghost" id="pl-toggle" onclick="plToggle()" title="Воспроизвести / пауза">▶</button>
+          <button class="ghost" onclick="plStop()" title="Стоп">⏹</button>
+          <button class="ghost" onclick="plSeek(-5)" title="Назад на 5 секунд">⏪ 5</button>
+          <button class="ghost" onclick="plSeek(5)" title="Вперёд на 5 секунд">⏩ 5</button>
+          <span class="muted" id="pl-name">нет трека</span>
+          <span class="muted" id="pl-time">0:00 / 0:00</span>
+        </div>
+        <div class="row" style="margin-top:4px">
+          <input type="range" id="pl-seek" min="0" max="1000" value="0"
+                 style="flex:1; min-width:240px"
+                 oninput="plSeekPreview(this.value)" onchange="plSeekCommit(this.value)">
+        </div>
+        <div class="row" style="margin-top:2px; align-items:center">
+          <label>🔊 <input type="range" id="pl-vol" min="0" max="100" step="1"
+                 value="70" oninput="spkVolInput(this.value)"></label>
+          <span class="muted" id="pl-vol-state">70 %</span>
+          <span class="muted" id="pl-status"></span>
+        </div>
         <div class="row" style="margin-top:8px">
           <button id="spk-tone" onclick="spkTone()">Синус 1 кГц (плата)</button>
           <button class="ghost" id="spk-stop" onclick="spkStop()">Стоп</button>
@@ -663,7 +682,7 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   });
   if (t.dataset.tab === 'img') loadImages();
   if (t.dataset.tab === 'mic') { micRefresh(); audioRefresh(); }
-  if (t.dataset.tab === 'spk') { spkLoadPhrases(); spkLoadSettings(); spkRefreshAudio(); }
+  if (t.dataset.tab === 'spk') { spkLoadPhrases(); spkLoadSettings(); spkRefreshAudio(); plRefresh(); }
   if (t.dataset.tab === 'chat') chatRefresh();
   if (t.dataset.tab === 'cam') loadState();
   if (t.dataset.tab === 'ref') loadCommands();
@@ -1368,6 +1387,8 @@ asrLoadModels();
 asrLoadPrompts();
 voiceTestRefresh();
 setInterval(voiceTestRefresh, 2000);
+plRefresh();
+setInterval(plRefresh, 500);
 const _promptSel = document.getElementById('asr-prompt');
 if (_promptSel) _promptSel.addEventListener('change', () => asrPromptChange(_promptSel.value));
 
@@ -1498,6 +1519,10 @@ function spkSetVolUi(v) {
   if (rng) rng.value = v;
   if (num) num.value = v;
   if (st) st.textContent = v + ' %';
+  const pv = document.getElementById('pl-vol');
+  if (pv) pv.value = v;
+  const pst = document.getElementById('pl-vol-state');
+  if (pst) pst.textContent = v + ' %';
   return v;
 }
 
@@ -1625,17 +1650,88 @@ async function spkPlayAudio() {
   const st = document.getElementById('spk-audio-state');
   const name = sel ? sel.value : '';
   if (!name) { if (st) st.textContent = 'сначала выберите файл'; return; }
-  if (st) st.textContent = 'играет: ' + name + '…';
+  if (st) st.textContent = 'запускаю плеер: ' + name + '…';
   try {
-    const r = await api('/api/audio/play', {name});
+    const r = await api('/api/audio/player/play', {name});
     if (st) {
       if (!r.ok) st.textContent = 'ошибка: ' + (r.detail || '?');
-      else st.textContent = 'играет на ESP32: ' + name +
-        ' (' + r.sec + ' с, ' + r.rate + ' Гц)';
+      else st.textContent = 'играет на ESP32: ' + name;
     }
+    plRefresh();
   } catch (e) {
     if (st) st.textContent = 'ошибка связи';
   }
+}
+
+let plState = {};
+
+function plTime(sec) {
+  sec = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m + ':' + String(s).padStart(2, '0');
+}
+
+async function plRefresh() {
+  try {
+    const r = await api('/api/audio/player', null, 'GET');
+    plState = r;
+    const btn = document.getElementById('pl-toggle');
+    if (btn) btn.textContent = r.playing ? (r.paused ? '▶' : '⏸') : '▶';
+    const name = document.getElementById('pl-name');
+    if (name) name.textContent = r.name || 'нет трека';
+    const time = document.getElementById('pl-time');
+    const pos = Number(r.position || 0), dur = Number(r.duration || 0);
+    if (time) time.textContent = plTime(pos) + ' / ' + plTime(dur);
+    const seek = document.getElementById('pl-seek');
+    if (seek && document.activeElement !== seek) {
+      seek.value = dur > 0 ? Math.round(pos / dur * 1000) : 0;
+    }
+    const pst = document.getElementById('pl-status');
+    if (pst) pst.textContent = r.error ? ('ошибка: ' + r.error) : '';
+    if (pst && r.playing && r.paused) pst.textContent = 'пауза';
+  } catch (e) {}
+}
+
+async function plToggle() {
+  try {
+    const r = await api('/api/audio/player', null, 'GET');
+    if (r.playing) {
+      await api(r.paused ? '/api/audio/player/resume' : '/api/audio/player/pause', {});
+    } else {
+      const sel = document.getElementById('spk-audio-list');
+      const name = sel ? sel.value : (r.name || '');
+      if (!name) return;
+      await api('/api/audio/player/play', {name});
+    }
+    await plRefresh();
+  } catch (e) {}
+}
+
+async function plStop() {
+  try { await api('/api/audio/player/stop', {}); await plRefresh(); } catch (e) {}
+}
+
+async function plSeek(delta) {
+  const dur = Number(plState.duration || 0);
+  const target = Math.max(0, Math.min(dur, Number(plState.position || 0) + Number(delta)));
+  try { await api('/api/audio/player/seek', {position: target}); await plRefresh(); } catch (e) {}
+}
+
+function plSeekPreview(v) {
+  const dur = Number(plState.duration || 0);
+  if (dur > 0) {
+    const t = document.getElementById('pl-time');
+    if (t) t.textContent = plTime(dur * v / 1000) + ' / ' + plTime(dur);
+  }
+}
+
+async function plSeekCommit(v) {
+  const dur = Number(plState.duration || 0);
+  if (dur <= 0) return;
+  try {
+    await api('/api/audio/player/seek', {position: dur * v / 1000});
+    await plRefresh();
+  } catch (e) {}
 }
 
 async function spkPlay(id) {

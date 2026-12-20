@@ -832,6 +832,218 @@ def _decode_audio_file(path: Path):
     return x, 24000
 
 
+class AudioPlayer:
+    """Потоковый плеер файла на ESP32: play/pause/stop/seek без разрыва протокола.
+
+    Плеер держит SPEAKER_LOCK на всё время сессии. Пауза просто перестаёт
+    отправлять новые пачки: кольцо платы доигрывает уже отправленное, поэтому
+    позиция не теряется. Stop/seek посылают AUDIO_STOP и при необходимости
+    начинают новый AUDIO_BEGIN с нужного отсчёта.
+    """
+
+    def __init__(self) -> None:
+        self.name = ""
+        self.port = ""
+        self._pcm = None
+        self._rate = 24000
+        self.duration = 0.0
+        self._sent = 0
+        self.playing = False
+        self.paused = False
+        self.error = ""
+        self._task: asyncio.Task | None = None
+        self._gen = 0
+        self._stop = False
+        self._seek_samples: int | None = None
+
+    def state(self) -> dict:
+        pos = (self._sent / self._rate) if self._rate else 0.0
+        return {
+            "ok": True, "name": self.name,
+            "playing": bool(self.playing), "paused": bool(self.paused),
+            "position": round(max(0.0, min(self.duration, pos)), 3),
+            "duration": round(self.duration, 3),
+            "error": self.error,
+        }
+
+    async def _begin(self, rate: int) -> None:
+        frame = _audio_frame(bytes([0x07]) + struct.pack("<IHH", int(rate), 1, 16))
+        r = await sup("POST", "/api/uart/write",
+                      {"port": self.port, "baud": BAUD, "hex": frame.hex()},
+                      timeout=30)
+        if not r.get("ok", False):
+            raise RuntimeError(r.get("detail") or "AUDIO_BEGIN не записан")
+
+    async def _stop_audio(self) -> None:
+        frame = _audio_frame(bytes([0x0A]))
+        try:
+            await sup("POST", "/api/uart/write",
+                      {"port": self.port, "baud": BAUD, "hex": frame.hex()},
+                      timeout=30)
+        except Exception:                            # noqa: BLE001
+            pass
+
+    async def _end_audio(self) -> None:
+        frame = _audio_frame(bytes([0x09]))
+        r = await sup("POST", "/api/uart/write",
+                      {"port": self.port, "baud": BAUD, "hex": frame.hex()},
+                      timeout=30)
+        if not r.get("ok", False):
+            raise RuntimeError(r.get("detail") or "AUDIO_END не записан")
+
+    async def _cancel_current(self) -> None:
+        if self._task and not self._task.done():
+            self._stop = True
+            self.paused = False
+            try:
+                await asyncio.wait_for(asyncio.shield(self._task), timeout=3.0)
+            except Exception:                        # noqa: BLE001
+                pass
+
+    async def play(self, name: str) -> dict:
+        path = AUDIO_DIR / Path(name).name
+        if not path.is_file():
+            raise HTTPException(404, "аудиофайл не найден")
+        await self._cancel_current()
+        port = await pick_port()
+        if not port:
+            raise HTTPException(409, "нет порта ESP32")
+        x, src_rate = await asyncio.to_thread(_decode_audio_file, path)
+        if len(x) == 0:
+            raise HTTPException(400, "пустое аудио")
+        params = await _audio_params(port)
+        if not params.get("ok"):
+            raise HTTPException(502, params.get("detail") or "нет параметров платы")
+        rate = int(params["rate"])
+        if src_rate != rate:
+            from assistant import resample
+            x = resample(x, src_rate, rate)
+        self.name = path.name
+        self.port = port
+        self._pcm = x.astype("<i2")
+        self._rate = rate
+        self.duration = len(x) / float(rate)
+        self._sent = 0
+        self._stop = False
+        self._seek_samples = None
+        self.paused = False
+        self.playing = True
+        self.error = ""
+        self._gen += 1
+        gen = self._gen
+        self._task = asyncio.create_task(self._run(gen))
+        return self.state()
+
+    def pause(self) -> dict:
+        if self._task and not self._task.done():
+            self.paused = True
+        return self.state()
+
+    def resume(self) -> dict:
+        if self._task and not self._task.done():
+            self.paused = False
+        return self.state()
+
+    async def stop(self) -> dict:
+        self._stop = True
+        self.paused = False
+        if self._task and self._task.done():
+            self._task = None
+        if not self._task:
+            # без активной сессии всё равно погасим возможный «хвост»
+            try:
+                port = await pick_port()
+                if port:
+                    self.port = port
+                    await self._stop_audio()
+            except Exception:
+                pass
+            self.playing = False
+            self._sent = 0
+        return self.state()
+
+    def seek(self, position: float) -> dict:
+        if self._pcm is None:
+            return self.state()
+        pos = max(0.0, min(self.duration, float(position)))
+        self._seek_samples = int(pos * self._rate)
+        return self.state()
+
+    async def _run(self, gen: int) -> None:
+        try:
+            async with SPEAKER_LOCK:
+                if gen != self._gen or self._stop:
+                    return
+                await self._begin(self._rate)
+                idx = 0
+                prebuffer = 7
+                chunk_samples = 2048
+                pcm = self._pcm
+                while self._sent < len(pcm):
+                    if gen != self._gen or self._stop:
+                        await self._stop_audio()
+                        return
+                    if self._seek_samples is not None:
+                        target = max(0, min(len(pcm), int(self._seek_samples)))
+                        self._seek_samples = None
+                        await self._stop_audio()
+                        self._sent = target
+                        await self._begin(self._rate)
+                        idx = 0
+                        continue
+                    if self.paused:
+                        await asyncio.sleep(0.05)
+                        continue
+                    chunk = pcm[self._sent:self._sent + chunk_samples]
+                    if len(chunk) == 0:
+                        break
+                    frames = []
+                    for j in range(0, len(chunk), 512):
+                        frames.append(_audio_frame(bytes([0x08]) + chunk[j:j + 512].tobytes()))
+                    t0 = time.monotonic()
+                    r = await sup("POST", "/api/uart/write",
+                                  {"port": self.port, "baud": BAUD,
+                                   "hex": b"".join(frames).hex()}, timeout=30)
+                    if not r.get("ok", False):
+                        raise RuntimeError(r.get("detail") or "AUDIO_DATA не записан")
+                    self._sent += len(chunk)
+                    elapsed = time.monotonic() - t0
+                    if idx >= prebuffer:
+                        await asyncio.sleep(max(
+                            0.0, (len(chunk) / float(self._rate)) * 0.98 - elapsed))
+                    idx += 1
+                await self._end_audio()
+                # последний буфер доигрывает; не отпускаем замок раньше
+                await asyncio.sleep(16384.0 / max(1, self._rate) + 0.15)
+        except asyncio.CancelledError:
+            try:
+                await self._stop_audio()
+            except Exception:
+                pass
+            raise
+        except Exception as e:                       # noqa: BLE001
+            self.error = str(e)
+            try:
+                await self._stop_audio()
+            except Exception:
+                pass
+        finally:
+            if gen == self._gen:
+                stopped = self._stop
+                self.playing = False
+                self.paused = False
+                self._task = None
+                self._stop = False
+                self._seek_samples = None
+                if stopped:
+                    self._sent = 0
+                elif not self.error:
+                    self._sent = len(self._pcm) if self._pcm is not None else self._sent
+
+
+_audio_player = AudioPlayer()
+
+
 class AudioPlayBody(BaseModel):
     name: str
 
@@ -854,6 +1066,40 @@ async def api_audio_play(body: AudioPlayBody) -> dict:
     async with SPEAKER_LOCK:
         return await _play_samples(port, x, src_rate, path.name,
                                    "file", "audio-file")
+
+
+class AudioSeekBody(BaseModel):
+    position: float
+
+
+@app.get("/api/audio/player")
+async def api_audio_player_state() -> dict:
+    return _audio_player.state()
+
+
+@app.post("/api/audio/player/play")
+async def api_audio_player_play(body: AudioPlayBody) -> dict:
+    return await _audio_player.play(body.name)
+
+
+@app.post("/api/audio/player/pause")
+async def api_audio_player_pause() -> dict:
+    return _audio_player.pause()
+
+
+@app.post("/api/audio/player/resume")
+async def api_audio_player_resume() -> dict:
+    return _audio_player.resume()
+
+
+@app.post("/api/audio/player/stop")
+async def api_audio_player_stop() -> dict:
+    return await _audio_player.stop()
+
+
+@app.post("/api/audio/player/seek")
+async def api_audio_player_seek(body: AudioSeekBody) -> dict:
+    return _audio_player.seek(body.position)
 
 
 @app.get("/api/speaker/settings")

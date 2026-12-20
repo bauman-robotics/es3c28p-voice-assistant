@@ -860,6 +860,22 @@ def esp_audio_play(body: dict | None = None) -> dict:
     return r
 
 
+def esp_audio_player(action: str, body: dict | None = None) -> dict:
+    """Прокси к плееру аудиофайлов в webui ESP32."""
+    body = body or {}
+    if action == "state":
+        method, path, payload = "GET", "/api/audio/player", None
+    elif action in ("play", "pause", "resume", "stop", "seek"):
+        method, path, payload = "POST", f"/api/audio/player/{action}", body
+    else:
+        return {"ok": False, "detail": "неизвестное действие плеера"}
+    try:
+        return _http_json(f"http://127.0.0.1:{ESP32_WEBUI_PORT}{path}",
+                          method, payload, timeout=30)
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "detail": f"ESP32 player: {e}"}
+
+
 def close_board_windows() -> dict:
     """Попросить открытые webui плат закрыть свои вкладки (window.close())."""
     results = {}
@@ -1728,6 +1744,9 @@ ROUTES = [
     ("POST", "/api/stm32/mic/latest", "скопировать последнюю запись STM32"),
     ("GET", "/api/audio/files", "список data/audio через webui ESP32"),
     ("POST", "/api/audio/play", "{name} — проиграть файл через ESP32"),
+    ("GET", "/api/audio/player", "состояние плеера"),
+    ("POST", "/api/audio/player/{play,pause,resume,stop}", "управление плеером"),
+    ("POST", "/api/audio/player/seek", "{position} — перемотка в секундах"),
     ("POST", "/api/uart/pull", "{port,baud,from} — забрать накопленное с смещения"),
     ("POST", "/api/build", "сборка ESP-IDF (02_firmware/scripts/1_build.sh)"),
     ("POST", "/api/flash", "{build,port?} — собрать и прошить ESP32 через USB"),
@@ -1849,6 +1868,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(stm32_mic_fetch(self._body()))
             elif method == "POST" and path == "/api/stm32/mic/latest":
                 self._send(stm32_mic_latest(self._body()))
+            elif method == "GET" and path == "/api/audio/player":
+                self._send(esp_audio_player("state"))
+            elif method == "POST" and path.startswith("/api/audio/player/"):
+                action = path.rsplit("/", 1)[-1]
+                self._send(esp_audio_player(action, self._body()))
             elif method == "GET" and path == "/api/audio/files":
                 self._send(esp_audio_files())
             elif method == "POST" and path == "/api/audio/play":

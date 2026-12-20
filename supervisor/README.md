@@ -74,3 +74,7 @@ fallback `CMD:micseq`). Порты в webui выбираются автомат�
 - `POST /api/stm32/mic/fetch {name}` — скопировать конкретную запись в workspace;
 - `GET /api/audio/files` — список файлов `data/audio` через webui ESP32;
 - `POST /api/audio/play {name}` — проиграть выбранный файл через ESP32.
+
+- `GET /api/audio/player` — состояние плеера;
+- `POST /api/audio/player/{play,pause,resume,stop}` — управление;
+- `POST /api/audio/player/seek {position}` — перемотка в секундах.

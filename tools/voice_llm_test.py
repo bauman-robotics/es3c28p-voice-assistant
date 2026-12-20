@@ -215,7 +215,7 @@ def main() -> int:
               "config": cfg, "tone": None, "turns": [], "output": str(out)}
     # Проверка тракта: непрерывный тон с ESP32.
     tone = None
-    if cfg.get("tone_check", True):
+    if cfg.get("tone_check", False):
         try:
             wait_assistant(esp, 20)
             rec = start_recording(stm, int(cfg.get("tone_record_ms", 6000)),

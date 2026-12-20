@@ -31,7 +31,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
+import signal
 import subprocess
 import shutil
 import struct
@@ -1420,7 +1422,8 @@ async def api_voice_test_start() -> dict:
     try:
         with log.open("ab") as f:
             proc = subprocess.Popen(cmd, cwd=str(PROJ), stdout=f,
-                                    stderr=subprocess.STDOUT)
+                                    stderr=subprocess.STDOUT,
+                                    start_new_session=True)
     except Exception as e:                           # noqa: BLE001
         raise HTTPException(500, f"не запустить тест: {e}")
     _VOICE_TEST_PROC = proc
@@ -1428,6 +1431,35 @@ async def api_voice_test_start() -> dict:
     _VOICE_TEST_STARTED = time.time()
     return {"ok": True, "dir": str(out), "report": "",
             "running": True, "log": str(log)}
+
+
+@app.post("/api/assistant/voice_test/stop")
+async def api_voice_test_stop() -> dict:
+    """Остановить фоновый тест голосов (вместе с дочерними paplay/curl)."""
+    proc = _VOICE_TEST_PROC
+    if proc is None or proc.poll() is not None:
+        return {"ok": False, "detail": "тест не идёт", **_voice_test_state()}
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except Exception as e:                           # noqa: BLE001
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    try:
+        await asyncio.to_thread(proc.wait, 4)
+    except Exception:                                # noqa: BLE001
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            pass
+        try:
+            await asyncio.to_thread(proc.wait, 2)
+        except Exception:
+            pass
+    return {"ok": True, "stopped": True, **_voice_test_state()}
 
 
 async def _assistant_llm_chat(text: str) -> dict:

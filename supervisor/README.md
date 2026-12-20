@@ -78,3 +78,5 @@ fallback `CMD:micseq`). Порты в webui выбираются автомат�
 - `GET /api/audio/player` — состояние плеера;
 - `POST /api/audio/player/{play,pause,resume,stop}` — управление;
 - `POST /api/audio/player/seek {position}` — перемотка в секундах.
+
+- `POST /api/assistant/voice_test/stop` — остановить фоновый тест голосов.

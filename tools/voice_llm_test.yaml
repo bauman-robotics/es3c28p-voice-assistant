@@ -33,7 +33,8 @@ silence_rms_threshold: 600.0
 gap_min_s: 0.25
 
 # Проверка непрерывности тракта воспроизведения (тон с ESP32).
-tone_check: true
+# По умолчанию выключена: тон в начале теста слышен пользователю.
+tone_check: false
 tone_freq: 1000
 tone_sec: 3
 tone_record_ms: 6000

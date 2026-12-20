@@ -563,6 +563,7 @@
            свободная речь после конца фразы. Промпт роли передаётся в system.</p>
         <div class="row" style="margin-top:8px">
           <button class="ghost small" id="vt-start" onclick="voiceTestStart()">▶ Тест голосов LLM</button>
+          <button class="ghost small" id="vt-stop" onclick="voiceTestStop()" disabled>⏹ Остановить</button>
           <button class="ghost small" onclick="voiceTestCopy()" title="Скопировать путь к папке результатов">📋 Путь к папке</button>
           <span class="muted" id="vt-status"></span>
         </div>
@@ -1328,7 +1329,9 @@ async function voiceTestRefresh() {
     const r = await api('/api/assistant/voice_test/state', null, 'GET');
     const st = document.getElementById('vt-status');
     const btn = document.getElementById('vt-start');
+    const stop = document.getElementById('vt-stop');
     if (btn) btn.disabled = !!r.running;
+    if (stop) stop.disabled = !r.running;
     if (st) {
       if (r.running) st.textContent = 'тест идёт...';
       else if (r.report) {
@@ -1349,6 +1352,19 @@ async function voiceTestStart() {
     voiceTestRefresh();
   } catch (e) {}
 }
+async function voiceTestStop() {
+  if (!confirm('Остановить тест голосов LLM?')) return;
+  const st = document.getElementById('vt-status');
+  if (st) st.textContent = 'останавливаю тест...';
+  try {
+    const r = await api('/api/assistant/voice_test/stop', {});
+    if (st) st.textContent = r.ok ? 'тест остановлен' : ('ошибка: ' + (r.detail || '?'));
+    await voiceTestRefresh();
+  } catch (e) {
+    if (st) st.textContent = 'ошибка связи';
+  }
+}
+
 async function voiceTestCopy() {
   try {
     const r = await api('/api/assistant/voice_test/state', null, 'GET');

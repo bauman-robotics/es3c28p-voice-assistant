@@ -10,3 +10,5 @@
 3. [03_llm_text_chat.md](03_llm_text_chat.md) — текстовый чат DeepSeek: конфиг, роль, токены.
 
 4. [04_voice_llm_audio_test.md](04_voice_llm_audio_test.md) — голосовой LLM через звуковую карту и STM32: запись, паузы, провалы.
+
+5. [05_voice_llm_tts_intermediate.md](05_voice_llm_tts_intermediate.md) — промежуточные результаты тестов Piper/Yandex/Silero.

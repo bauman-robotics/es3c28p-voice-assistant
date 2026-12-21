@@ -1919,6 +1919,14 @@ async def _auto_start_assistant() -> dict:
         if not a.llm_mode:
             a.llm_mode = True
             _asr_save(a)
+        if a.screen != 2:
+            a.screen = 2
+            try:
+                await sup("POST", "/api/uart/write",
+                          {"port": dev, "baud": BAUD, "text": "CMD:asr\n"},
+                          timeout=10)
+            except Exception:                        # noqa: BLE001
+                pass
         return {"ok": True, "started": False, "already": True, "device": dev,
                 **a.state()}
     a.llm_mode = True
@@ -1932,6 +1940,33 @@ async def _auto_start_assistant() -> dict:
     return {"ok": bool(r.get("ok")), "started": bool(r.get("ok")),
             "already": False, "device": dev,
             "detail": r.get("detail", ""), **a.state()}
+
+
+_AUTO_WINDOW_TRIED = False
+
+
+async def _auto_window_wake() -> None:
+    """Один раз при старте webui поднять ассистента, если разрешено флагом.
+
+    До 30 с ждём появления ESP32: после включения платы окно уже может быть
+    открыто, а браузерный обработчик не обязан открываться заново.
+    """
+    global _AUTO_WINDOW_TRIED
+    if _AUTO_WINDOW_TRIED:
+        return
+    if not _window_settings().get("auto_assistant_on_open", True):
+        _AUTO_WINDOW_TRIED = True
+        return
+    for _ in range(30):
+        if not _window_settings().get("auto_assistant_on_open", True):
+            _AUTO_WINDOW_TRIED = True
+            return
+        if await _find_esp_board():
+            await _auto_start_assistant()
+            _AUTO_WINDOW_TRIED = True
+            return
+        await asyncio.sleep(1.0)
+    _AUTO_WINDOW_TRIED = True
 
 
 class WindowSettingsBody(BaseModel):
@@ -2118,6 +2153,7 @@ async def _start_watchers() -> None:
     asyncio.create_task(_asr_watch())
     await _apply_saved_settings()
     asyncio.create_task(_preload_model())
+    asyncio.create_task(_auto_window_wake())
 
 
 @app.get("/api/mic/files")

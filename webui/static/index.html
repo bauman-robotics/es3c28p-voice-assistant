@@ -1457,6 +1457,10 @@ async function windowAutoStart() {
       else if (r.already) st.textContent = 'ассистент уже работает';
       else if (r.detail) st.textContent = r.detail;
     }
+    if (r.started || r.already) {
+      const tab = document.querySelector('.tab[data-tab="asr"]');
+      if (tab) tab.click();
+    }
   } catch (e) {}
 }
 

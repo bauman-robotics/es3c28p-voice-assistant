@@ -1,5 +1,8 @@
 {
   "port": "auto",
   "baud": 9600,
+  "dtr": true,
+  "rts": true,
+  "warmup_ms": 150,
   "channels": ["Канал 1", "Канал 2", "Канал 3", "Канал 4"]
 }

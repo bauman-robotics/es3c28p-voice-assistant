@@ -290,7 +290,8 @@ def _get_writer(dev: str, baud: int):
 # USB-реле LCUS-4 (CH340, 9600 8N1): отдельный супервизор не нужен
 # --------------------------------------------------------------------------- #
 def _relay_cfg() -> dict:
-    out = {"port": "auto", "baud": 9600,
+    out = {"port": "auto", "baud": 9600, "dtr": True, "rts": True,
+           "warmup_ms": 150,
            "channels": ["Канал 1", "Канал 2", "Канал 3", "Канал 4"]}
     for path in (RELAY_DEFAULTS, RELAY_CFG):
         try:
@@ -370,7 +371,17 @@ def _relay_open(port: str, baud: int):
         except Exception:
             pass
     _relay_ser = serial.Serial(port, baud, bytesize=8, parity="N",
-                              stopbits=1, timeout=0.2, write_timeout=1.0)
+                              stopbits=1, timeout=0.05, write_timeout=1.0)
+    # Часть плат просыпается по DTR/RTS; это же делает рабочий проект реле.
+    cfg = _relay_cfg()
+    try:
+        _relay_ser.dtr = bool(cfg.get("dtr", True))
+        _relay_ser.rts = bool(cfg.get("rts", True))
+    except Exception:                                  # noqa: BLE001
+        pass
+    warm = int(cfg.get("warmup_ms") or 0)
+    if warm > 0:
+        time.sleep(warm / 1000.0)
     _relay_ser_key = key
     return _relay_ser
 
@@ -380,7 +391,9 @@ def _relay_send(ser, channel: int, state: int) -> None:
     frame = bytes([0xA0, int(channel), int(state),
                    (0xA0 + int(channel) + int(state)) & 0xFF])
     ser.reset_input_buffer()
-    ser.write(frame)
+    n = ser.write(frame)
+    if n != len(frame):
+        raise RuntimeError(f"записано {n} из {len(frame)} байт")
     ser.flush()
     time.sleep(0.15)
 

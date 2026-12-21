@@ -136,8 +136,8 @@
     <div class="pill" id="p-iface">интерфейс: …</div>
   </div>
   <div class="spacer"></div>
-  <button class="ghost small" onclick="resetBoard()">Сброс</button>
-  <button class="small" onclick="flashBoard()">Собрать и прошить</button>
+  <button class="ghost small" onclick="resetBoard()" title="Аппаратный сброс ESP32 (HardReset). Настройки webui и прошивка не сбрасываются">Сброс</button>
+  <button class="small" onclick="flashBoard()" title="Собрать прошивку и записать её в ESP32">Собрать и прошить</button>
   <button class="ghost small" onclick="refreshPorts()" title="Опросить порты и связь с платой">⟳ Обновить порты</button>
 </header>
 

@@ -118,22 +118,23 @@ def _norm_voice(text: str) -> str:
 def match_relay_command(text: str):
     """«реле старт один» → RELAY:1:1; «реле стоп один» → RELAY:1:0.
 
-    Поддерживается и прежний порядок («реле один старт»). Команда проверяется
-    до LLM и до общих голосовых команд платы.
+    Локальными считаются только фразы, начинающиеся с «реле» (после
+    необязательного «пожалуйста»/«ассистент»). Всё остальное — свобода LLM.
     """
     s = _norm_voice(text)
+    if not re.match(r"^реле(?:\s|$)", s):
+        return None
+    s = s[4:].strip()
     num = r"(один|первый|первое|1|два|второй|второе|2|три|третий|третье|3|четыре|четвертый|четвертое|4)"
     allnum = r"(все|всех)"
-    act = r"(старт|запусти|включи|включить|вкл|замкни|стоп|останови|выключи|выключить|выкл|разомкни)"
-    # (шаблон, True если сначала действие, потом номер)
+    act = r"(старт|запусти|включи|включить|вкл|замкни|стоп|останови|выключи|выключить|вкл|разомкни)"
     patterns = [
-        (rf"^(?:{_RELAY_NOUN})(?: номер)? {num} {act}$", False),
-        (rf"^(первое|первый|второй|второе|третий|третье|четвертый|четвертое) (?:{_RELAY_NOUN}) {act}$", False),
-        (rf"^{allnum} (?:реле|каналы|контакты) {act}$", False),
-        (rf"^(?:{_RELAY_NOUN}) {allnum} {act}$", False),
-        (rf"^{act} (?:{_RELAY_NOUN})(?: номер)? {num}$", True),
-        (rf"^(?:{_RELAY_NOUN}) {act}(?: номер)? {num}$", True),
-        (rf"^(?:{_RELAY_NOUN}) {act} {allnum}$", True),
+        (rf"^(?:номер\s+)?{num}\s+{act}$", False),
+        (rf"^{allnum}\s+{act}$", False),
+        (rf"^(?:номер\s+)?{num}\s+{act}$", False),
+        (rf"^{act}(?:\s+номер)?\s+{num}$", True),
+        (rf"^{act}\s+{allnum}$", True),
+        (rf"^{allnum}\s+{act}$", False),
     ]
     for pat, act_first in patterns:
         m = re.match(pat, s)
@@ -160,9 +161,9 @@ def match_relay_command(text: str):
 
 
 def looks_like_relay_command(text: str) -> bool:
-    """Фраза про реле с действием, но не по шаблону — не отдавать в LLM."""
+    """Только «реле …» с действием, но не по шаблону — тоже не отдавать в LLM."""
     s = _norm_voice(text)
-    return bool(re.search(r"\b(?:реле|канал|контакт)\b", s) and
+    return bool(re.match(r"^реле(?:\s|$)", s) and
                 re.search(r"\b(?:старт|стоп|включ|выключ|вкл|выкл|замкни|разомкни|запусти)\b", s))
 
 
@@ -240,6 +241,8 @@ class Assistant:
         self.tts_engine = "piper"     # piper | yandex
         self.llm_chat = None          # async callback(text) -> {"reply": ...}
         self.speak = None             # async callback(text, engine) -> dict
+        self.speak_phrase = None      # async callback(phrase_id, assistant) — сохранённый WAV
+        self._relay_confirm_task = None
         self.llm_busy = False
         self.llm_status = ""
         self.llm_reply = ""
@@ -841,8 +844,29 @@ class Assistant:
             r = await self._sup("POST", path, body, timeout=15)
             if not r.get("ok"):
                 print(f"[relay] ошибка: {r.get('detail')}")
+                return
+            # Подтверждение — сохранённым WAV, затем снова слушаем (LLM-режим
+            # не выключаем). Пауза нужна, чтобы не распознать собственный ответ.
+            if self.speak_phrase:
+                if ch == 0:
+                    phrase_id = f"relay_all_{'on' if state else 'off'}"
+                else:
+                    phrase_id = f"relay{ch}_{'on' if state else 'off'}"
+                self.pause()
+                self._relay_confirm_task = asyncio.create_task(
+                    self._relay_confirm(phrase_id))
         except Exception as e:                           # noqa: BLE001
             print(f"[relay] супервизор недоступен: {e}")
+
+    async def _relay_confirm(self, phrase_id: str) -> None:
+        try:
+            if self.speak_phrase:
+                await self.speak_phrase(phrase_id, self)
+        except Exception as e:                           # noqa: BLE001
+            print(f"[relay] подтверждение не проиграно: {e}")
+        finally:
+            if self.running:
+                self.resume()
 
     # ------------------------------------------------------------------
     async def _run(self) -> None:

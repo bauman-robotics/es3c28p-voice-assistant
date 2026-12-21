@@ -630,6 +630,8 @@
             <span class="muted">Запись (файл):</span>
             <strong id="ring-rec-time">0:00 / 2:00</strong>
             <span class="muted" id="ring-rec-state"></span>
+            <button class="ghost small" id="ring-rec-toggle" onclick="ringRecordToggle()">⏸ Остановить запись</button>
+            <button class="ghost small" onclick="ringSave()">💾 Сохранить</button>
           </div>
           <div class="row" style="margin-top:6px;align-items:center;gap:6px">
             <label>Слушать через
@@ -1247,6 +1249,7 @@ let asrShown = 0;   /* сколько фраз уже нарисовано (дл
 let ringDevice = 'pc';
 let ringPlayer = {};
 let ringPcReload = true;
+let ringRecording = true;
 
 function ringTime(sec) {
   sec = Math.max(0, Math.floor(Number(sec) || 0));
@@ -1263,6 +1266,34 @@ function ringSetTime(pos, dur) {
   }
 }
 
+async function ringSave() {
+  const st = document.getElementById('ring-status');
+  try {
+    const r = await api('/api/assistant/ring/save', {});
+    if (st) {
+      st.textContent = r.ok
+        ? ('сохранено: ' + r.file + ' · ' + (r.duration ?? '?') + ' с')
+        : ('ошибка: ' + (r.detail || '?'));
+    }
+  } catch (e) {
+    if (st) st.textContent = 'ошибка связи';
+  }
+}
+
+async function ringRecordToggle() {
+  try {
+    const path = ringRecording
+      ? '/api/assistant/ring/record/stop'
+      : '/api/assistant/ring/record/start';
+    const r = await api(path, {});
+    ringRecording = r.ring_recording !== false;
+    const rb = document.getElementById('ring-rec-toggle');
+    if (rb) rb.textContent = ringRecording ? '⏸ Остановить запись' : '▶ Продолжить запись';
+    const rs = document.getElementById('ring-rec-state');
+    if (rs) rs.textContent = ringRecording ? 'идёт запись' : 'запись остановлена';
+  } catch (e) {}
+}
+
 function ringRender(st) {
   const rec = document.getElementById('ring-rec-time');
   if (rec) {
@@ -1270,7 +1301,10 @@ function ringRender(st) {
     rec.textContent = ringTime(d) + ' / ' + (limit > 0 ? ringTime(limit) : '—');
   }
   const rs = document.getElementById('ring-rec-state');
-  if (rs) rs.textContent = st.running ? 'идёт запись' : '';
+  ringRecording = st.ring_recording !== false;
+  if (rs) rs.textContent = !st.running ? '' : (ringRecording ? 'идёт запись' : 'запись остановлена');
+  const rb = document.getElementById('ring-rec-toggle');
+  if (rb) rb.textContent = ringRecording ? '⏸ Остановить запись' : '▶ Продолжить запись';
   const ra = document.getElementById('ring-audio');
   if (ringDevice === 'pc' && ra && (!ra.src || ra.ended)) {
     ringSetTime(0, Number(st.ring_duration || 0));

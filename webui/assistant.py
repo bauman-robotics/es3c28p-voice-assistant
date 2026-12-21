@@ -197,6 +197,7 @@ class Assistant:
         self._ring_lock = threading.Lock()
         self._ring_started_at = 0.0
         self._ring_written = 0
+        self._ring_recording = True
         self.paused = False              # пауза: поток идёт, в Vosk не отдаём
         self._prestarted = False         # поток включён до загрузки модели
         self._ready_logged = False       # отметка «готов» в лог (один раз)
@@ -625,9 +626,10 @@ class Assistant:
             self._ring.clear()
             self._ring_written = 0
             self._ring_started_at = time.time()
+            self._ring_recording = True
 
     def _ring_write(self, pcm) -> None:
-        if self.record_ring_sec <= 0:
+        if self.record_ring_sec <= 0 or not self._ring_recording:
             return
         data = pcm.tobytes() if hasattr(pcm, "tobytes") else bytes(pcm)
         if not data:
@@ -649,6 +651,7 @@ class Assistant:
             "ring_duration": round(n / (VOSK_RATE * 2), 2),
             "ring_total": round(total / (VOSK_RATE * 2), 2),
             "ring_started_at": started,
+            "ring_recording": bool(self._ring_recording),
         }
 
     def ring_wav(self) -> bytes:

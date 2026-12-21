@@ -196,6 +196,7 @@ MODELS_DIR = PROJ / "data" / "models"
 ASR_CFG = PROJ / "data" / "asr_settings.json"   # настройки ассистента (усиление и др.)   # каталоги моделей Vosk
 OUT_DIR = PROJ / "data" / "video"       # записи ассистента (asr_self.wav)
 RING_DEBUG_DIR = PROJ / "data" / "debug"  # снимок циклического ASR-буфера
+RING_SAVE_DIR = PROJ / "data" / "recordings"  # сохранённые вручную ASR-записи
 
 # что разрешено менять из веба: имя -> (подпись, тип, варианты)
 CFG_EDITABLE: dict[str, tuple[str, str, list[str] | None]] = {
@@ -1872,7 +1873,44 @@ async def api_assistant_ring_wav():
 @app.post("/api/assistant/ring/reset")
 async def api_assistant_ring_reset() -> dict:
     a = await _get_assistant()
-    a._ring_clear()
+    # Обновление страницы не должно стирать остановленную для анализа запись.
+    if a._ring_recording:
+        a._ring_clear()
+    return {"ok": True, **_ring_state(a)}
+
+
+@app.post("/api/assistant/ring/save")
+async def api_assistant_ring_save() -> dict:
+    """Скопировать текущий циклический буфер в WAV с датой/временем в имени."""
+    a = await _get_assistant()
+    st = _ring_state(a)
+    if float(st.get("ring_duration") or 0) <= 0.01:
+        raise HTTPException(409, "буфер записи пуст")
+    RING_SAVE_DIR.mkdir(parents=True, exist_ok=True)
+    base = time.strftime("asr_ring_%Y%m%d_%H%M%S")
+    path = RING_SAVE_DIR / f"{base}.wav"
+    n = 2
+    while path.exists():
+        path = RING_SAVE_DIR / f"{base}_{n}.wav"
+        n += 1
+    data = a.ring_wav()
+    path.write_bytes(data)
+    return {"ok": True, "file": str(path), "name": path.name,
+            "bytes": len(data), "duration": st.get("ring_duration"),
+            "ring_recording": st.get("ring_recording")}
+
+
+@app.post("/api/assistant/ring/record/stop")
+async def api_assistant_ring_record_stop() -> dict:
+    a = await _get_assistant()
+    a._ring_recording = False
+    return {"ok": True, **_ring_state(a)}
+
+
+@app.post("/api/assistant/ring/record/start")
+async def api_assistant_ring_record_start() -> dict:
+    a = await _get_assistant()
+    a._ring_recording = True
     return {"ok": True, **_ring_state(a)}
 
 

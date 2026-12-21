@@ -30,6 +30,7 @@ static uint8_t s_bin_raw[BIN_MAX_PAYLOAD];
 static uint8_t s_bin_out[BIN_MAX_PAYLOAD];
 static int s_bin_len;
 static int s_bin_active;
+static int64_t s_last_rx_ms;   /* для сброса недополученного COBS-кадра */
 static char s_line[TEXT_MAX];
 static int s_line_len;
 
@@ -547,8 +548,17 @@ static void rx_task(void *arg)
     while (1) {
         int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(100));
         if (n <= 0) {
+            /* Если хост оборвал AUDIO_DATA/другой бинарный кадр и оставил
+               парсер в s_bin_active, все последующие CMD:... игнорируются.
+               Через 300 мс тишины возвращаемся в текстовый режим. */
+            if (s_bin_active && now_ms() - s_last_rx_ms > 300) {
+                s_bin_active = 0;
+                s_bin_len = 0;
+                s_line_len = 0;
+            }
             continue;
         }
+        s_last_rx_ms = now_ms();
         for (int i = 0; i < n; i++) {
             uint8_t c = buf[i];
             if (s_bin_active) {
@@ -594,6 +604,7 @@ void proto_init(void)
     s_bin_len = 0;
     s_bin_active = 0;
     s_line_len = 0;
+    s_last_rx_ms = now_ms();
 
     proto_send_line("[CDC] ES3C28P: порт готов");
     xTaskCreate(rx_task, "proto_rx", 8192, NULL, 6, NULL);

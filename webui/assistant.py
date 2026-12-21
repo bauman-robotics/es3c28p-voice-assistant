@@ -310,6 +310,7 @@ def looks_like_relay_command(text: str) -> bool:
 
 
 COMMAND_MODE_TIMEOUT = 5.0
+_MIC_MARK_PREFIX = "\x01MICMARK:"
 _COMMAND_KEYWORD_RE = re.compile(r"\bкоманд(?:а|ы|е|у|ой)?\b")
 
 
@@ -437,6 +438,11 @@ class Assistant:
         # снова включён (старт и после TTS/озвучки). Настраивается в
         # data/asr_settings*.json ключом mic_on_marker; пустая строка — выкл.
         self.mic_on_marker = "."
+        # Копия строк, отправленных в текстовое окно платы: нужна, чтобы
+        # «стереть» строку-приглашение микрофона очисткой/перерисовкой ASR.
+        self._display_lines: list[str] = []
+        self._mic_marker_pending = False
+        self.redraw_until = 0.0
         self.seconds = 0.0              # сколько звука обработано
         self.blocks = 0
         self.rearms = 0
@@ -617,8 +623,8 @@ class Assistant:
             pass
         self._cmd_last_activity = time.time()
         self._cmd_mode_deadline = 0.0
-        if self.running and self.mic_on_marker:
-            self._outbox.append(self.mic_on_marker)
+        if self.running:
+            self._queue_mic_marker()
         return {"ok": True, "paused": False}
 
     async def start(self, gain=None, cmds=None, screen=None,
@@ -795,8 +801,9 @@ class Assistant:
             pass
 
         self.running = True
-        if self.mic_on_marker:
-            self._outbox.append(self.mic_on_marker)
+        self._display_lines = []
+        self._mic_marker_pending = False
+        self._queue_mic_marker()
         self._loop = asyncio.get_running_loop()
         self._llm_queue = asyncio.Queue(maxsize=8)
         self.llm_busy = False
@@ -1074,6 +1081,10 @@ class Assistant:
         except Exception:                                # noqa: BLE001
             pass
         self.cmd_partial = ""
+
+    def _queue_mic_marker(self) -> None:
+        if self.mic_on_marker:
+            self._outbox.append(_MIC_MARK_PREFIX + self.mic_on_marker)
 
     def _activate_command_mode(self, restart: bool = False) -> None:
         was = self.active_stream
@@ -1509,6 +1520,59 @@ class Assistant:
                 self.resume()
 
     # ------------------------------------------------------------------
+    async def _drain_outbox(self) -> None:
+        """Отправить текстовые строки; при следующей строке заменить
+        временную метку микрофона, перерисовав окно ASR через CMD:asr.
+
+        Прошивка экрана пока умеет только дописывать строки, поэтому для
+        замены одной строки перерисовываем накопленный текст заново.
+        """
+        while self._outbox:
+            line = str(self._outbox.pop(0))
+            if line.startswith("RELAY:"):
+                await self._relay_action(line)
+                continue
+            if line.startswith(_MIC_MARK_PREFIX):
+                marker = line[len(_MIC_MARK_PREFIX):]
+                if not marker or self._mic_marker_pending:
+                    continue
+                self._display_lines.append(marker)
+                self._display_lines = self._display_lines[-40:]
+                self._mic_marker_pending = True
+                try:
+                    await self._sup("POST", "/api/uart/write",
+                                    {"port": self._port, "baud": self._baud,
+                                     "text": marker + "\n"}, timeout=10)
+                except Exception:                 # noqa: BLE001
+                    pass
+                continue
+
+            was_marker = self._mic_marker_pending
+            if was_marker:
+                if self._display_lines:
+                    self._display_lines.pop()
+                self._mic_marker_pending = False
+            self._display_lines.append(line)
+            self._display_lines = self._display_lines[-40:]
+            try:
+                if was_marker:
+                    # textarea не умеет удалять строку: чистим окно ассистента
+                    # и возвращаем в него весь текст уже без точки.
+                    self.redraw_until = time.time() + 8.0
+                    await self._sup("POST", "/api/uart/write",
+                                    {"port": self._port, "baud": self._baud,
+                                     "text": "CMD:asr\n"}, timeout=10)
+                    for dl in self._display_lines:
+                        await self._sup("POST", "/api/uart/write",
+                                        {"port": self._port, "baud": self._baud,
+                                         "text": dl + "\n"}, timeout=10)
+                else:
+                    await self._sup("POST", "/api/uart/write",
+                                    {"port": self._port, "baud": self._baud,
+                                     "text": line + "\n"}, timeout=10)
+            except Exception:                     # noqa: BLE001
+                pass
+
     async def _run(self) -> None:
         buf = []
         pend = ""
@@ -1658,17 +1722,7 @@ class Assistant:
                                 self.dropped += 1               # не копим задержку
 
                 # отправить накопленное плате (фразы/команды)
-                while self._outbox:
-                    line = self._outbox.pop(0)
-                    if str(line).startswith("RELAY:"):
-                        await self._relay_action(str(line))
-                        continue
-                    try:
-                        await self._sup("POST", "/api/uart/write",
-                                        {"port": self._port, "baud": self._baud,
-                                         "text": line + "\n"}, timeout=10)
-                    except Exception:                 # noqa: BLE001
-                        pass
+                await self._drain_outbox()
                 # Поток пропал (например, плату перезагрузили) — приём на ней
                 # сброшен, а мы продолжаем ждать. Перевзводим командами.
                 if time.time() - last_data > 3.0:

@@ -2436,7 +2436,9 @@ async def _asr_watch() -> None:
                 _asr_mark = r.get("to", _asr_mark)
                 if "[ASR] on" in text and time.time() >= _ASR_IGNORE_UNTIL:
                     a = await _get_assistant()
-                    if not a.running:
+                    if time.time() < getattr(a, "redraw_until", 0.0):
+                        pass
+                    elif not a.running:
                         # screen=2: плата уже на экране «Ассистент», и фразы
                         # должны идти в его окно (с screen=0 окно оставалось пустым)
                         await a.start(gain=a.gain, cmds=a.cmds_on, screen=2,

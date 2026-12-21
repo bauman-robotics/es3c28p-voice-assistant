@@ -1974,8 +1974,13 @@ def _schedule_greeting(a) -> None:
     _GREETING_TASK = asyncio.create_task(_greet_llm(a))
 
 
-async def _auto_start_assistant() -> dict:
-    """Автозапуск ассистента+LLM при открытии окна (если разрешён флагом)."""
+async def _auto_start_assistant(greet: bool = False) -> dict:
+    """Автозапуск ассистента+LLM при открытии окна (если разрешён флагом).
+
+    greet=True — приветствие проигрывает браузерное открытие окна;
+    серверный старт в фоне приветствие не проигрывает, чтобы оно не
+    прозвучало до появления окна.
+    """
     cfg = _window_settings()
     if not cfg.get("auto_assistant_on_open", True):
         return {"ok": True, "started": False, "detail": "флаг автозапуска выключен"}
@@ -1998,6 +2003,8 @@ async def _auto_start_assistant() -> dict:
                           timeout=10)
             except Exception:                        # noqa: BLE001
                 pass
+        if greet:
+            _schedule_greeting(a)
         return {"ok": True, "started": False, "already": True, "device": dev,
                 **a.state()}
     a.llm_mode = True
@@ -2008,7 +2015,8 @@ async def _auto_start_assistant() -> dict:
                       llm_mode=True, tts_engine=a.tts_engine)
     if r.get("ok"):
         _asr_save(a)
-        _schedule_greeting(a)
+        if greet:
+            _schedule_greeting(a)
     return {"ok": bool(r.get("ok")), "started": bool(r.get("ok")),
             "already": False, "device": dev,
             "detail": r.get("detail", ""), **a.state()}
@@ -2034,7 +2042,7 @@ async def _auto_window_wake() -> None:
             _AUTO_WINDOW_TRIED = True
             return
         if await _find_esp_board():
-            await _auto_start_assistant()
+            await _auto_start_assistant(greet=False)
             _AUTO_WINDOW_TRIED = True
             return
         await asyncio.sleep(1.0)
@@ -2066,9 +2074,13 @@ async def api_window_settings_save(body: WindowSettingsBody) -> dict:
     return {"ok": True, **_window_settings(), "path": str(WINDOW_CFG)}
 
 
+class AutoStartBody(BaseModel):
+    greet: bool = True
+
+
 @app.post("/api/window/auto-start")
-async def api_window_auto_start() -> dict:
-    return await _auto_start_assistant()
+async def api_window_auto_start(body: AutoStartBody | None = None) -> dict:
+    return await _auto_start_assistant(greet=bool(body.greet if body else True))
 
 
 @app.post("/api/assistant/gain")

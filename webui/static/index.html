@@ -1448,18 +1448,27 @@ async function windowSettingsRefresh() {
   } catch (e) {}
 }
 
+let windowAutoTimer = null;
+let windowAutoTries = 0;
+
 async function windowAutoStart() {
   const st = document.getElementById('win-settings-state');
   try {
-    const r = await api('/api/window/auto-start', {});
+    const r = await api('/api/window/auto-start', {greet: true});
     if (st) {
       if (r.started) st.textContent = 'ассистент и LLM включены';
       else if (r.already) st.textContent = 'ассистент уже работает';
       else if (r.detail) st.textContent = r.detail;
     }
     if (r.started || r.already) {
+      clearTimeout(windowAutoTimer);
       const tab = document.querySelector('.tab[data-tab="asr"]');
       if (tab) tab.click();
+    } else if (r.detail && !r.detail.includes('флаг') && windowAutoTries < 20) {
+      /* Плата могла подключиться после открытия окна — повторяем опрос. */
+      windowAutoTries++;
+      clearTimeout(windowAutoTimer);
+      windowAutoTimer = setTimeout(windowAutoStart, 3000);
     }
   } catch (e) {}
 }

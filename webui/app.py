@@ -2230,22 +2230,28 @@ async def _auto_start_assistant(greet: bool = False) -> dict:
     dev = await _find_board()
     if not dev:
         return {"ok": True, "started": False, "detail": f"{BOARD_LABEL} не найдена"}
-    global _port_override, _port_disabled
+    global _port_override, _port_disabled, _ASR_IGNORE_UNTIL
     _port_override = dev
     _port_disabled = False
+    _ASR_IGNORE_UNTIL = time.time() + 6.0
     a = await _get_assistant()
     if a.running:
         if not a.llm_mode:
             a.llm_mode = True
             _asr_save(a)
-        if a.screen != 2:
-            a.screen = 2
-            try:
-                await sup("POST", "/api/uart/write",
-                          {"port": dev, "baud": BAUD, "text": "CMD:asr\n"},
-                          timeout=10)
-            except Exception:                        # noqa: BLE001
-                pass
+        # Плата могла перезагрузиться в главное меню, а host-объект остался
+        # running=true. Поэтому CMD:asr отправляем ВСЕГДА, а не только когда
+        # у нас изменился screen: иначе приветствие звучит, а плата стоит в меню.
+        # Заодно заново включаем приём: после перезагрузки платы поток сброшен.
+        a.screen = 2
+        try:
+            await sup("POST", "/api/uart/write",
+                      {"port": dev, "baud": BAUD,
+                       "text": "CMD:micstop\nCMD:asr\n"
+                               f"CMD:micrun\nCMD:micgain {a.gain}\n"
+                               "CMD:micstream 1\n"}, timeout=20)
+        except Exception:                            # noqa: BLE001
+            pass
         if greet:
             _schedule_greeting(a)
         return {"ok": True, "started": False, "already": True, "device": dev,
@@ -2377,6 +2383,10 @@ async def api_assistant_clear() -> dict:
 _asr_mark = None
 _asr_watch_err = ""
 _asr_tail = ""      # хвост прошлого опроса: строки рвутся между порциями
+# После нашей команды CMD:asr в логе ещё может лежать старый [ASR] off
+# (плата была в меню). Не даём этому маркеру остановить только что поднятый
+# ассистент; окно игнорирования ставится в _auto_start_assistant.
+_ASR_IGNORE_UNTIL = 0.0
 
 
 async def _asr_watch() -> None:
@@ -2417,7 +2427,7 @@ async def _asr_watch() -> None:
                 text = _asr_tail + (r.get("text") or "")
                 _asr_tail = text[-64:]
                 _asr_mark = r.get("to", _asr_mark)
-                if "[ASR] on" in text:
+                if "[ASR] on" in text and time.time() >= _ASR_IGNORE_UNTIL:
                     a = await _get_assistant()
                     if not a.running:
                         # screen=2: плата уже на экране «Ассистент», и фразы
@@ -2438,7 +2448,7 @@ async def _asr_watch() -> None:
                                        clipboard=a.clipboard,
                                        phrases=a.phrases_grammar or None,
                                        model=a.model_name)
-                if "[ASR] off" in text:
+                if "[ASR] off" in text and time.time() >= _ASR_IGNORE_UNTIL:
                     a = await _get_assistant()
                     if a.running:
                         await a.stop()

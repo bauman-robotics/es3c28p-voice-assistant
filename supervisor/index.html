@@ -65,7 +65,8 @@
       <button onclick="restartSupervisor()">↻ Перезапустить супервизор</button>
       <button class="danger" onclick="stopSupervisor()">■ Остановить супервизор</button>
       <button class="ghost" onclick="closeBoardWindows()">✕ Закрыть окна плат</button>
-      <button class="ghost" onclick="refreshAll()">⟳ Обновить</button>
+      <button class="ghost" onclick="refreshAll()" title="Статус, сервисы и порты">⟳ Обновить</button>
+      <button class="ghost" onclick="loadBoards()" title="Только список портов и идентификация плат">⟳ Обновить порты</button>
       <button class="ghost" onclick="copyProjectPath()">📋 Копировать путь к проекту</button>
       <a class="btn ghost" href="/api" target="_blank" rel="noopener">API JSON</a>
     </div>
@@ -193,7 +194,11 @@ function openWindow(board) {
   const svc = SVC[board];
   if (svc && svc.url) window.open(svc.url, '_blank', 'noopener');
 }
-async function refreshAll() { await refreshStatus(); await refreshServices(); }
+async function refreshAll() {
+  await refreshStatus();
+  await refreshServices();
+  await loadBoards();
+}
 async function copyProjectPath() {
   let text = '';
   try {

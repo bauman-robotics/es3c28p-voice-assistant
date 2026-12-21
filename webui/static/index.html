@@ -136,7 +136,7 @@
   <div class="spacer"></div>
   <button class="ghost small" onclick="resetBoard()">Сброс</button>
   <button class="small" onclick="flashBoard()">Собрать и прошить</button>
-  <button class="ghost small" onclick="loadState()">Обновить</button>
+  <button class="ghost small" onclick="refreshPorts()" title="Опросить порты и связь с платой">⟳ Обновить порты</button>
 </header>
 
 <div class="tabs">
@@ -737,6 +737,11 @@ async function api(path, body, method = 'POST') {
 function pill(id, text, cls) {
   const el = $(id); el.textContent = text;
   el.className = 'pill' + (cls ? ' ' + cls : '');
+}
+
+async function refreshPorts() {
+  await loadState();
+  await checkLink();
 }
 
 async function loadState() {

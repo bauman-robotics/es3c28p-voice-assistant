@@ -128,6 +128,7 @@ async def sup(method: str, path: str, payload: dict | None = None,
 
 # выбранный пользователем порт; None — автоматический выбор
 _port_override: str | None = None
+_port_disabled = False
 
 
 async def list_ports() -> list[str]:
@@ -142,6 +143,8 @@ async def pick_port() -> str | None:
     выбор сбрасывается и берётся доступный — интерфейс не ломается.
     """
     global _port_override
+    if _port_disabled:
+        return None
     devs = await list_ports()
     if _port_override and _port_override in devs:
         return _port_override
@@ -334,6 +337,7 @@ async def api_state() -> dict:
         "ports": ports,
         "port": cur,
         "port_manual": _port_override,
+        "port_disabled": _port_disabled,
         "cdc": any(p.startswith("/dev/ttyACM") for p in ports),
         "config": read_config(),
         "editable": {k: {"label": v[0], "kind": v[1], "options": v[2]}
@@ -368,7 +372,12 @@ class PortBody(BaseModel):
 @app.post("/api/port")
 async def api_port(body: PortBody) -> dict:
     """Выбрать порт вручную; device="auto" — вернуть автоматический выбор."""
-    global _port_override
+    global _port_override, _port_disabled
+    _port_disabled = False
+    if body.device in ("disconnect", "none", "off"):
+        _port_override = None
+        _port_disabled = True
+        return {"ok": True, "port": None, "manual": None, "disabled": True}
     if body.device == "auto":
         _port_override = None
         return {"ok": True, "port": await pick_port(), "manual": None}
@@ -379,12 +388,24 @@ async def api_port(body: PortBody) -> dict:
     return {"ok": True, "port": _port_override, "manual": _port_override}
 
 
+@app.post("/api/port/disconnect")
+async def api_port_disconnect() -> dict:
+    """Отключить выбранный порт в webui (USB и супервизор не трогаем)."""
+    global _port_override, _port_disabled
+    _port_override = None
+    _port_disabled = True
+    if _asst is not None and _asst.running:
+        await _asst.stop()
+    return {"ok": True, "port": None, "disabled": True}
+
+
 @app.get("/api/link")
 async def api_link() -> dict:
     """Есть ли связь с платой (по ответу на команду)."""
     port = await pick_port()
     if not port:
-        return {"ok": False, "detail": "нет порта: подключите плату"}
+        return {"ok": False, "detail": "порт отключён" if _port_disabled
+                else "нет порта: подключите плату"}
     return await probe_link(port)
 
 

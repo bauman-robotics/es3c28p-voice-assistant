@@ -131,6 +131,8 @@
     <select id="portsel" title="порт платы" style="font-size:12px;padding:3px 6px">
       <option value="auto">авто</option>
     </select>
+    <button class="ghost small" id="portconnect" onclick="connectPort()" title="Выбрать порт платы и проверить связь">🔌 Подключить</button>
+    <button class="ghost small" onclick="disconnectPort()" title="Отключить webui от порта">⏏ Отключить</button>
     <div class="pill" id="p-iface">интерфейс: …</div>
   </div>
   <div class="spacer"></div>
@@ -786,6 +788,36 @@ function syncPorts(ports, current, manual) {
     sel.value = manual || 'auto';
   }
   sel.disabled = false;
+}
+
+async function connectPort() {
+  const sel = document.getElementById('portsel');
+  const device = sel ? sel.value : 'auto';
+  try {
+    const r = await api('/api/port', {device});
+    if (!r.ok) {
+      pill('p-link', 'порт: ' + (r.detail || 'ошибка'), 'err');
+      return;
+    }
+    await loadState();
+    await checkLink();
+  } catch (e) {
+    pill('p-link', 'порт: ошибка связи', 'err');
+  }
+}
+
+async function disconnectPort() {
+  try {
+    const r = await api('/api/port/disconnect', {});
+    if (!r.ok) {
+      pill('p-link', 'отключение: ' + (r.detail || 'ошибка'), 'err');
+      return;
+    }
+    await loadState();
+    await checkLink();
+  } catch (e) {
+    pill('p-link', 'отключение: ошибка связи', 'err');
+  }
 }
 
 $('portsel').addEventListener('change', async e => {

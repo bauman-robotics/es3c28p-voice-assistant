@@ -1708,6 +1708,19 @@ async def _assistant_llm_speak(text: str, engine: str, assistant=None) -> dict:
         return await _play_samples(port, x, src_rate, "llm", engine, "llm")
 
 
+async def _assistant_phrase_wav(phrase_id: str, assistant=None) -> dict:
+    """Проиграть сохранённую фразу-подтверждение (не синтез TTS)."""
+    p = _greeting_phrase_path(phrase_id)
+    if not p:
+        raise RuntimeError(f"нет сохранённой фразы {phrase_id}")
+    port = await pick_port()
+    if not port:
+        raise RuntimeError("нет порта для озвучки")
+    x, rate = await asyncio.to_thread(_load_wav, p)
+    async with SPEAKER_LOCK:
+        return await _play_samples(port, x, rate, phrase_id, "phrase", "confirmation")
+
+
 async def _get_assistant():
     """Создать ассистента при первом обращении (модель грузится лениво)."""
     global _asst
@@ -1719,6 +1732,7 @@ async def _get_assistant():
         _asst = Assistant(sup, port, BAUD, ASSISTANT_MODEL)
         _asst.llm_chat = _assistant_llm_chat
         _asst.speak = _assistant_llm_speak
+        _asst.speak_phrase = _assistant_phrase_wav
     return _asst
 
 

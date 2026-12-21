@@ -82,5 +82,17 @@
   "label": "Реле четыре выключено",
   "file": "14_relay4_off.wav",
   "text": "Реле четыре выключено."
+ },
+ {
+  "id": "relay_all_on",
+  "label": "Все реле включены",
+  "file": "15_relay_all_on.wav",
+  "text": "Все реле включены."
+ },
+ {
+  "id": "relay_all_off",
+  "label": "Все реле выключены",
+  "file": "16_relay_all_off.wav",
+  "text": "Все реле выключены."
  }
 ]

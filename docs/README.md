@@ -12,3 +12,5 @@
 4. [04_voice_llm_audio_test.md](04_voice_llm_audio_test.md) — голосовой LLM через звуковую карту и STM32: запись, паузы, провалы.
 
 5. [05_voice_llm_tts_intermediate.md](05_voice_llm_tts_intermediate.md) — промежуточные результаты тестов Piper/Yandex/Silero.
+
+6. [06_wifi_autonomous_agent_prompt.md](06_wifi_autonomous_agent_prompt.md) — промпт агенту на автономный WiFi-режим платы.

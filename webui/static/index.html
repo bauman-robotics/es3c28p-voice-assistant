@@ -632,6 +632,7 @@
             <span class="muted" id="ring-rec-state"></span>
             <button class="ghost small" id="ring-rec-toggle" onclick="ringRecordToggle()">⏸ Остановить запись</button>
             <button class="ghost small" onclick="ringSave()">💾 Сохранить</button>
+            <button class="ghost small" onclick="ringCopySavedPath()" title="Скопировать путь к папке сохранённых записей">📋 Путь записей</button>
           </div>
           <div class="row" style="margin-top:6px;align-items:center;gap:6px">
             <label>Слушать через
@@ -1263,6 +1264,21 @@ function ringSetTime(pos, dur) {
   const seek = document.getElementById('ring-seek');
   if (seek && document.activeElement !== seek) {
     seek.value = dur > 0 ? Math.round(Math.max(0, Math.min(dur, pos)) / dur * 1000) : 0;
+  }
+}
+
+async function ringCopySavedPath() {
+  const st = document.getElementById('ring-status');
+  try {
+    const r = await api('/api/assistant/ring/saved', null, 'GET');
+    if (!r.ok || !r.dir) {
+      if (st) st.textContent = 'ошибка: ' + (r.detail || 'путь не получен');
+      return;
+    }
+    await copyToClipboard(r.dir);
+    if (st) st.textContent = 'путь скопирован: ' + r.dir;
+  } catch (e) {
+    if (st) st.textContent = 'ошибка связи';
   }
 }
 

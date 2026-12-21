@@ -1879,6 +1879,16 @@ async def api_assistant_ring_reset() -> dict:
     return {"ok": True, **_ring_state(a)}
 
 
+@app.get("/api/assistant/ring/saved")
+async def api_assistant_ring_saved() -> dict:
+    """Путь к папке сохранённых вручную записей и список файлов."""
+    RING_SAVE_DIR.mkdir(parents=True, exist_ok=True)
+    files = sorted((p for p in RING_SAVE_DIR.glob("*.wav") if p.is_file()),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    return {"ok": True, "dir": str(RING_SAVE_DIR.resolve()),
+            "files": [p.name for p in files[:100]], "count": len(files)}
+
+
 @app.post("/api/assistant/ring/save")
 async def api_assistant_ring_save() -> dict:
     """Скопировать текущий циклический буфер в WAV с датой/временем в имени."""

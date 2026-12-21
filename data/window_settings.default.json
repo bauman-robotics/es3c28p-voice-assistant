@@ -1,3 +1,5 @@
 {
-  "auto_assistant_on_open": true
+  "auto_assistant_on_open": true,
+  "greet_on_llm_start": true,
+  "greeting_phrase": "hello"
 }

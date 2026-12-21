@@ -152,7 +152,14 @@ curl -s -X POST http://127.0.0.1:8095/api/restart
 
 ## Автозапуск ассистента
 
-Флаг `auto_assistant_on_open` в `data/window_settings.default.json`
-(по умолчанию `true`) включает ассистента с LLM при открытии окна webui,
-если найдена ESP32. Пользовательское значение пишется в
-`data/window_settings.json` из чекбокса во вкладке «Ассистент».
+Флаги в `data/window_settings.default.json`:
+
+- `auto_assistant_on_open` (по умолчанию `true`) — запускать ассистента
+  с LLM при открытии окна webui, если найдена ESP32;
+- `greet_on_llm_start` (по умолчанию `true`) — проигрывать приветствие;
+- `greeting_phrase` — id сохранённой фразы из `data/phrases/phrases.json`
+  (например `hello`) или имя файла из `data/phrases`/`data/audio`.
+
+Пользовательские значения пишутся в `data/window_settings.json`;
+доступные id фраз: `hello`, `ready`, `listening`, `thanks`, `error`,
+`ok_thanks_please`.

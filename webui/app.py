@@ -1851,22 +1851,38 @@ class AsstGainBody(BaseModel):
 
 def _window_settings() -> dict:
     """Настройки окна: default-файл, поверх — сохранённый пользователем."""
-    out = {"auto_assistant_on_open": True}
+    out = {
+        "auto_assistant_on_open": True,
+        "greet_on_llm_start": True,
+        "greeting_phrase": "hello",
+    }
     for path in (WINDOW_DEFAULTS, WINDOW_CFG):
         try:
             d = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(d, dict) and "auto_assistant_on_open" in d:
+            if not isinstance(d, dict):
+                continue
+            if "auto_assistant_on_open" in d:
                 out["auto_assistant_on_open"] = bool(d["auto_assistant_on_open"])
+            if "greet_on_llm_start" in d:
+                out["greet_on_llm_start"] = bool(d["greet_on_llm_start"])
+            if "greeting_phrase" in d and str(d["greeting_phrase"]).strip():
+                out["greeting_phrase"] = str(d["greeting_phrase"]).strip()
         except Exception:                              # noqa: BLE001
             continue
     return out
 
 
 def _window_settings_save(cfg: dict) -> None:
+    cur = _window_settings()
+    cur["auto_assistant_on_open"] = bool(cfg.get("auto_assistant_on_open",
+                                                  cur["auto_assistant_on_open"]))
+    if "greet_on_llm_start" in cfg:
+        cur["greet_on_llm_start"] = bool(cfg["greet_on_llm_start"])
+    if "greeting_phrase" in cfg and str(cfg["greeting_phrase"]).strip():
+        cur["greeting_phrase"] = str(cfg["greeting_phrase"]).strip()
     WINDOW_CFG.parent.mkdir(parents=True, exist_ok=True)
-    WINDOW_CFG.write_text(json.dumps(
-        {"auto_assistant_on_open": bool(cfg.get("auto_assistant_on_open", True))},
-        ensure_ascii=False, indent=1), encoding="utf-8")
+    WINDOW_CFG.write_text(json.dumps(cur, ensure_ascii=False, indent=1),
+                          encoding="utf-8")
 
 
 def _asr_load() -> dict:
@@ -1903,6 +1919,61 @@ async def _find_esp_board() -> str | None:
     return None
 
 
+_GREETING_TASK: asyncio.Task | None = None
+
+
+def _greeting_phrase_path(phrase: str) -> Path | None:
+    """Найти сохранённый файл приветствия: id из phrases.json или имя файла."""
+    phrase = str(phrase or "").strip()
+    if not phrase:
+        return None
+    for item in _read_phrases():
+        if str(item.get("id") or "") == phrase:
+            p = PHRASES_DIR / Path(str(item.get("file") or "")).name
+            if p.is_file():
+                return p
+    for base in (PHRASES_DIR, AUDIO_DIR):
+        p = base / Path(phrase).name
+        if p.is_file():
+            return p
+    return None
+
+
+async def _greet_llm(a) -> None:
+    """Проиграть сохранённую фразу приветствия при старте ассистента с LLM."""
+    cfg = _window_settings()
+    if not cfg.get("greet_on_llm_start", True):
+        return
+    phrase = str(cfg.get("greeting_phrase") or "hello")
+    p = _greeting_phrase_path(phrase)
+    if not p or not a or not a.running or not a.llm_mode:
+        if not p:
+            print(f"[greet] сохранённая фраза не найдена: {phrase}")
+        return
+    try:
+        a.pause()
+        port = await pick_port()
+        if not port:
+            return
+        x, rate = await asyncio.to_thread(_load_wav, p)
+        async with SPEAKER_LOCK:
+            await _play_samples(port, x, rate, phrase, "file", "greeting")
+    except Exception as e:                           # noqa: BLE001
+        print(f"[greet] не удалось проиграть приветствие: {e}")
+    finally:
+        if a.running:
+            a.resume()
+
+
+def _schedule_greeting(a) -> None:
+    global _GREETING_TASK
+    if _GREETING_TASK is not None and not _GREETING_TASK.done():
+        return
+    if not _window_settings().get("greet_on_llm_start", True):
+        return
+    _GREETING_TASK = asyncio.create_task(_greet_llm(a))
+
+
 async def _auto_start_assistant() -> dict:
     """Автозапуск ассистента+LLM при открытии окна (если разрешён флагом)."""
     cfg = _window_settings()
@@ -1937,6 +2008,7 @@ async def _auto_start_assistant() -> dict:
                       llm_mode=True, tts_engine=a.tts_engine)
     if r.get("ok"):
         _asr_save(a)
+        _schedule_greeting(a)
     return {"ok": bool(r.get("ok")), "started": bool(r.get("ok")),
             "already": False, "device": dev,
             "detail": r.get("detail", ""), **a.state()}
@@ -1970,7 +2042,9 @@ async def _auto_window_wake() -> None:
 
 
 class WindowSettingsBody(BaseModel):
-    auto_assistant_on_open: bool = True
+    auto_assistant_on_open: bool | None = None
+    greet_on_llm_start: bool | None = None
+    greeting_phrase: str | None = None
 
 
 @app.get("/api/window/settings")
@@ -1981,7 +2055,14 @@ async def api_window_settings() -> dict:
 
 @app.post("/api/window/settings")
 async def api_window_settings_save(body: WindowSettingsBody) -> dict:
-    _window_settings_save({"auto_assistant_on_open": body.auto_assistant_on_open})
+    cfg = _window_settings()
+    if body.auto_assistant_on_open is not None:
+        cfg["auto_assistant_on_open"] = bool(body.auto_assistant_on_open)
+    if body.greet_on_llm_start is not None:
+        cfg["greet_on_llm_start"] = bool(body.greet_on_llm_start)
+    if body.greeting_phrase is not None:
+        cfg["greeting_phrase"] = body.greeting_phrase
+    _window_settings_save(cfg)
     return {"ok": True, **_window_settings(), "path": str(WINDOW_CFG)}
 
 

@@ -56,13 +56,61 @@ from llm import DeepSeekChat, LLMError
 
 HERE = Path(__file__).resolve().parent
 PROJ = HERE.parent
-FW_DIR = PROJ / "02_firmware"
-CONFIG_H = FW_DIR / "main" / "app_config.h"
-PHOTOS = PROJ / "data" / "photos"
-UPLOADS = PHOTOS / "uploads"
+# Одно окно проекта обслуживает две платы. Профиль задаётся окружением:
+#   BOARD=esp32 (по умолчанию) — порт 8078; BOARD=stm32 — порт 8077.
+BOARD = (os.environ.get("BOARD") or "esp32").strip().lower()
+if BOARD not in ("esp32", "stm32"):
+    BOARD = "esp32"
+BOARD_LABEL = "ESP32-S3" if BOARD == "esp32" else "STM32F411"
+STM32_ROOT = Path(os.environ.get(
+    "STM32_PROJECT", "/home/ypc/projects/31_Dsh_ili9341_stm32f411"))
+if BOARD == "stm32":
+    # Прошивка/фото/камера/микрофон STM32 пока лежат в проекте платы; код окна
+    # у нас общий. Когда появится аудиовыход, он автоматически получит те же
+    # вкладки и API, что и ESP32.
+    FW_DIR = STM32_ROOT / "ILI9341_stm32f411_LVGL"
+    CONFIG_H = FW_DIR / "Core" / "Inc" / "config.h"
+    PHOTOS = FW_DIR / "photos"
+    UPLOADS = PHOTOS / "uploads"
+    CAMERA = STM32_ROOT / "data" / "camera"
+    MIC_DIR = STM32_ROOT / "data" / "mic"
+    ASR_CFG = PROJ / "data" / "asr_settings.stm32.json"
+    OUT_DIR = STM32_ROOT / "data" / "video"
+    CFG_EDITABLE: dict[str, tuple[str, str, list[str] | None]] = {
+        "APP_IFACE": ("Интерфейс", "enum", ["APP_IFACE_CDC", "APP_IFACE_UART", "APP_IFACE_NONE"]),
+        "ENABLE_IMAGE_MODE": ("Режим картинки", "bool", None),
+        "HOST_SCREEN_COMBINED": ("Текст и картинка в одном пункте", "bool", None),
+        "ENABLE_UI_MENU": ("Старт из меню", "bool", None),
+        "HOST_TEXT_DARK": ("Экран хоста: тёмный стиль", "bool", None),
+        "KEYBOARD_DARK": ("Клавиатура: тёмный стиль", "bool", None),
+    }
+    CFG_SHOW = ["APP_IFACE", "ENABLE_IMAGE_MODE", "HOST_SCREEN_COMBINED",
+                "ENABLE_UI_MENU", "HOST_TEXT_DARK", "KEYBOARD_DARK",
+                "TOUCH_LONG_PRESS_MS", "TOUCH_CALIB_EXIT_IDLE_MS",
+                "DEMO_CUBE_MS", "DEMO_KEYBOARD_MS", "UART_RX_DIAG"]
+else:
+    FW_DIR = PROJ / "02_firmware"
+    CONFIG_H = FW_DIR / "main" / "app_config.h"
+    PHOTOS = PROJ / "data" / "photos"
+    UPLOADS = PHOTOS / "uploads"
+    CAMERA = PROJ / "data" / "camera"
+    MIC_DIR = PROJ / "data" / "mic"
+    ASR_CFG = PROJ / "data" / "asr_settings.json"
+    OUT_DIR = PROJ / "data" / "video"
+    CFG_EDITABLE: dict[str, tuple[str, str, list[str] | None]] = {
+        "APP_IFACE": ("Интерфейс", "enum", ["APP_IFACE_CDC"]),
+        "AUDIO_IN_RATE": ("Частота I2S", "enum", ["16000", "24000"]),
+        "MIC_HW_GAIN_DB": ("Усиление ES8311, дБ", "enum", ["0", "10", "20", "30", "40"]),
+        "MIC_NOTCH_8K": ("Notch 8 кГц (только 24 кГц)", "bool", None),
+        "ENABLE_IMAGE_MODE": ("Режим картинки", "bool", None),
+        "ENABLE_UI_MENU": ("Старт из меню", "bool", None),
+    }
+    CFG_SHOW = ["APP_IFACE", "AUDIO_IN_RATE", "MIC_HW_GAIN_DB", "MIC_NOTCH_8K",
+                "ENABLE_IMAGE_MODE", "HOST_SCREEN_COMBINED",
+                "ENABLE_UI_MENU", "HOST_TEXT_DARK", "KEYBOARD_DARK",
+                "TOUCH_LONG_PRESS_MS", "TOUCH_CALIB_EXIT_IDLE_MS",
+                "DEMO_CUBE_MS", "DEMO_KEYBOARD_MS", "UART_RX_DIAG"]
 PHOTOS.mkdir(parents=True, exist_ok=True)
-CAMERA = PROJ / "data" / "camera"
-MIC_DIR = PROJ / "data" / "mic"
 ASSISTANT_MODEL = PROJ / "data" / "models" / "vosk-model-small-ru-0.22"
 PHRASES_DIR = PROJ / "data" / "phrases"
 PHRASES_JSON = PHRASES_DIR / "phrases.json"
@@ -90,7 +138,7 @@ SUP = "http://127.0.0.1:8095"          # супервизор с доступо�
 _MAYBE_CLOSE_UNTIL = 0.0               # окно платы закрывается по сигналу supervisor
 BAUD = 512000
 
-app = FastAPI(title="ES3C28P ESP32-S3 — веб-интерфейс")
+app = FastAPI(title=f"{BOARD_LABEL} — веб-интерфейс")
 
 
 @app.middleware("http")
@@ -139,22 +187,24 @@ async def list_ports() -> list[str]:
 
 
 async def pick_port() -> str | None:
-    """Выбранный порт, иначе автоматически: сначала USB CDC, потом UART.
+    """Порт своей платы (BOARD), а не первый попавшийся ACM.
 
-    Если выбранный порт пропал (плату переподключили как другое устройство),
-    выбор сбрасывается и берётся доступный — интерфейс не ломается.
+    При двух подключённых платах нельзя брать общий список портов: окно
+    STM32 могло захватить ESP32. Источник истины — /api/boards супервизора.
     """
     global _port_override
     if _port_disabled:
         return None
-    devs = await list_ports()
+    devs = []
+    try:
+        b = await sup("GET", "/api/boards", timeout=10)
+        devs = [str(p["device"]) for p in b.get("ports", [])
+                if p.get("board") == BOARD and p.get("device")]
+    except Exception:                                  # noqa: BLE001
+        devs = []
     if _port_override and _port_override in devs:
         return _port_override
     _port_override = None
-    for pref in ("/dev/ttyACM", "/dev/ttyUSB"):
-        for d in devs:
-            if d.startswith(pref):
-                return d
     return devs[0] if devs else None
 
 
@@ -193,25 +243,8 @@ async def probe_link(port: str) -> dict:
 # конфиг: читаем и меняем #define в config.h
 # --------------------------------------------------------------------------- #
 MODELS_DIR = PROJ / "data" / "models"
-ASR_CFG = PROJ / "data" / "asr_settings.json"   # настройки ассистента (усиление и др.)   # каталоги моделей Vosk
-OUT_DIR = PROJ / "data" / "video"       # записи ассистента (asr_self.wav)
 RING_DEBUG_DIR = PROJ / "data" / "debug"  # снимок циклического ASR-буфера
 RING_SAVE_DIR = PROJ / "data" / "recordings"  # сохранённые вручную ASR-записи
-
-# что разрешено менять из веба: имя -> (подпись, тип, варианты)
-CFG_EDITABLE: dict[str, tuple[str, str, list[str] | None]] = {
-    "APP_IFACE": ("Интерфейс", "enum", ["APP_IFACE_CDC"]),
-    "AUDIO_IN_RATE": ("Частота I2S", "enum", ["16000", "24000"]),
-    "MIC_HW_GAIN_DB": ("Усиление ES8311, дБ", "enum", ["0", "10", "20", "30", "40"]),
-    "MIC_NOTCH_8K": ("Notch 8 кГц (только 24 кГц)", "bool", None),
-    "ENABLE_IMAGE_MODE": ("Режим картинки", "bool", None),
-    "ENABLE_UI_MENU": ("Старт из меню", "bool", None),
-}
-CFG_SHOW = ["APP_IFACE", "AUDIO_IN_RATE", "MIC_HW_GAIN_DB", "MIC_NOTCH_8K",
-            "ENABLE_IMAGE_MODE", "HOST_SCREEN_COMBINED",
-            "ENABLE_UI_MENU", "HOST_TEXT_DARK", "KEYBOARD_DARK",
-            "TOUCH_LONG_PRESS_MS", "TOUCH_CALIB_EXIT_IDLE_MS",
-            "DEMO_CUBE_MS", "DEMO_KEYBOARD_MS", "UART_RX_DIAG"]
 
 RE_DEFINE = r"(#define\s+{name}\s+)(\S+)"
 
@@ -338,6 +371,8 @@ async def api_state() -> dict:
     return {
         "ok": True,
         "supervisor": True,
+        "board": BOARD,
+        "board_label": BOARD_LABEL,
         "ports": ports,
         "port": cur,
         "port_manual": _port_override,
@@ -357,6 +392,12 @@ async def api_state() -> dict:
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
     html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
+    if BOARD == "stm32":
+        html = html.replace("<title>Плата ESP32-S3 · ES3C28P · LVGL</title>",
+                            "<title>Плата STM32F411 · LVGL</title>")
+        html = html.replace(
+            "<h1>Плата <span>ESP32-S3</span> · ES3C28P · LVGL 9</h1>",
+            "<h1>Плата STM32F411 · LVGL 9</h1>")
     # без запрета кэша браузер после обновления интерфейса показывает старую
     # страницу и «новых вкладок не видно»
     return HTMLResponse(html, headers={
@@ -1885,8 +1926,12 @@ async def api_assistant_ring_saved() -> dict:
     RING_SAVE_DIR.mkdir(parents=True, exist_ok=True)
     files = sorted((p for p in RING_SAVE_DIR.glob("*.wav") if p.is_file()),
                    key=lambda p: p.stat().st_mtime, reverse=True)
+    texts = sorted((p for p in RING_SAVE_DIR.glob("*.jsonl") if p.is_file()),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
     return {"ok": True, "dir": str(RING_SAVE_DIR.resolve()),
-            "files": [p.name for p in files[:100]], "count": len(files)}
+            "files": [p.name for p in files[:100]], "count": len(files),
+            "text_files": [p.name for p in texts[:100]],
+            "text_count": len(texts)}
 
 
 @app.post("/api/assistant/ring/save")
@@ -1904,10 +1949,17 @@ async def api_assistant_ring_save() -> dict:
         path = RING_SAVE_DIR / f"{base}_{n}.wav"
         n += 1
     was_recording = bool(a._ring_recording)
-    data = a.ring_wav(clear=was_recording)
+    export = a.ring_export(clear=was_recording)
+    data = export["wav"]
     path.write_bytes(data)
+    # Текстовый лог с тем же базовым именем, что и WAV: таймкоды относительно
+    # первого сэмпла файла. JSONL удобен для последующего обучения/скриптов.
+    text_path = path.with_suffix(".jsonl")
+    text_path.write_text(export["jsonl"], encoding="utf-8")
     return {"ok": True, "file": str(path), "name": path.name,
+            "text_file": str(text_path), "text_name": text_path.name,
             "bytes": len(data), "duration": st.get("ring_duration"),
+            "phrases": len(export["phrases"]),
             "cleared": was_recording,
             "ring_recording": a._ring_recording,
             "ring_duration": _ring_state(a).get("ring_duration")}
@@ -2098,14 +2150,14 @@ def _asr_save(a) -> None:
         pass
 
 
-async def _find_esp_board() -> str | None:
-    """Найти именно ESP32 в /api/boards супервизора."""
+async def _find_board() -> str | None:
+    """Найти именно свою плату (BOARD) в /api/boards супервизора."""
     try:
         b = await sup("GET", "/api/boards", timeout=12)
     except Exception:                                  # noqa: BLE001
         return None
     for p in b.get("ports", []):
-        if p.get("board") == "esp32" and p.get("device"):
+        if p.get("board") == BOARD and p.get("device"):
             return str(p["device"])
     return None
 
@@ -2175,9 +2227,9 @@ async def _auto_start_assistant(greet: bool = False) -> dict:
     cfg = _window_settings()
     if not cfg.get("auto_assistant_on_open", True):
         return {"ok": True, "started": False, "detail": "флаг автозапуска выключен"}
-    dev = await _find_esp_board()
+    dev = await _find_board()
     if not dev:
-        return {"ok": True, "started": False, "detail": "ESP32 не найдена"}
+        return {"ok": True, "started": False, "detail": f"{BOARD_LABEL} не найдена"}
     global _port_override, _port_disabled
     _port_override = dev
     _port_disabled = False
@@ -2232,7 +2284,7 @@ async def _auto_window_wake() -> None:
         if not _window_settings().get("auto_assistant_on_open", True):
             _AUTO_WINDOW_TRIED = True
             return
-        if await _find_esp_board():
+        if await _find_board():
             await _auto_start_assistant(greet=False)
             _AUTO_WINDOW_TRIED = True
             return
@@ -2581,19 +2633,20 @@ async def api_config_set(body: CfgBody) -> dict:
 
 @app.post("/api/build")
 async def api_build() -> dict:
-    return await sup("POST", "/api/build", {"board": "esp32"}, timeout=600)
+    return await sup("POST", "/api/build", {"board": BOARD}, timeout=600)
 
 
 @app.post("/api/flash")
 async def api_flash() -> dict:
     return await sup("POST", "/api/flash",
                      {"build": True, "verify": True, "reset": True,
-                      "board": "esp32"}, timeout=600)
+                      "board": BOARD}, timeout=600)
 
 
 @app.post("/api/reset")
 async def api_reset() -> dict:
-    r = await sup("POST", "/api/esp/reset", {}, timeout=30)
+    path = "/api/stlink/reset" if BOARD == "stm32" else "/api/esp/reset"
+    r = await sup("POST", path, {}, timeout=30)
     # после сброса плата переподключается — дадим ей время
     time.sleep(1.5)
     return r

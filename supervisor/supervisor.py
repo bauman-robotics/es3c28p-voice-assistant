@@ -49,6 +49,7 @@ PIDFILE = HERE / "run" / (f"supervisor-{INSTANCE}.pid" if INSTANCE else "supervi
 
 STM32_PROJECT = Path(os.environ.get(
     "STM32_PROJECT", "/home/ypc/projects/31_Dsh_ili9341_stm32f411"))
+STM32_WEBUI_DIR = PROJ / "stm32_webui"
 STM32_WEBUI_PORT = int(os.environ.get("STM32_WEBUI_PORT", "8077"))
 ESP32_WEBUI_PORT = int(os.environ.get("ESP32_WEBUI_PORT", "8078"))
 STM32_MIC_DIR = STM32_PROJECT / "data" / "mic"
@@ -763,21 +764,20 @@ def identify_boards() -> dict:
                 out.append({**p, "board": "relay", "legacy": False,
                             "id": "relay4", "error": ""})
                 continue
+            # USB by-id — аппаратный признак класса платы. Если он уже
+            # известен, не дёргаем порт CMD:id: при активном ассистенте
+            # опрос может надолго заблокировать /api/boards (и окно STM32
+            # остаётся без порта). Для ESP32/STM32 этого достаточно.
+            byb = _byid_board(p)
+            if byb != "unknown":
+                out.append({**p, "board": byb, "legacy": (byb == "stm32"),
+                            "id": f"by-id:{byb}", "error": ""})
+                continue
             r = identify_port({"port": p["device"]})
             board = r.get("board", "unknown") if r.get("ok") else "unknown"
             legacy = bool(r.get("legacy")) if r.get("ok") else False
             ident = r.get("id", "") if r.get("ok") else ""
             error = r.get("detail", "") if not r.get("ok") else ""
-            byb = _byid_board(p)
-            # USB by-id — аппаратный признак класса платы. Он надёжнее
-            # текстового опроса, если два читателя делят поток или плата
-            # занята: команда ещё и не должна путать ESP32/STM32.
-            if byb != "unknown":
-                board = byb
-                if not ident:
-                    ident = f"by-id:{byb}"
-                legacy = (byb == "stm32" and
-                          ident in ("stm32-legacy", "by-id:stm32"))
             out.append({**p, "board": board, "legacy": legacy,
                         "id": ident, "error": error})
     return {"ok": True, "ports": out}
@@ -1108,14 +1108,20 @@ def close_board_windows() -> dict:
 
 def _run_stm32_script(name: str, env: dict | None = None,
                       timeout: int = 120) -> dict:
-    script = STM32_PROJECT / name
+    # Сначала локальное окно проекта 42; старые скрипты — только fallback.
+    local = STM32_WEBUI_DIR / name
+    if local.is_file():
+        script, cwd = local, PROJ
+    else:
+        script, cwd = STM32_PROJECT / name, STM32_PROJECT
     if not script.is_file():
         return {"ok": False, "detail": f"нет {script}"}
     e = os.environ.copy()
     if env:
         e.update({k: str(v) for k, v in env.items()})
+    e.setdefault("STM32_PROJECT", str(STM32_PROJECT))
     try:
-        r = subprocess.run(["bash", str(script)], cwd=str(STM32_PROJECT), env=e,
+        r = subprocess.run(["bash", str(script)], cwd=str(cwd), env=e,
                            capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"ok": False, "detail": f"{name}: таймаут {timeout} с"}
@@ -1156,8 +1162,9 @@ def board_service_control(board: str, action: str) -> dict:
     if action == "start":
         if not _service_get(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/state"):
             main_port = ARGS.port if ARGS else 8095
-            r = _run_stm32_script("2_webui_start.sh", {
+            r = _run_stm32_script("start.sh", {
                 "STM32_SUP_URL": f"http://127.0.0.1:{main_port}",
+                "STM32_PROJECT": str(STM32_PROJECT),
             })
             if not r.get("ok"):
                 log_event("service/stm32/start", False, str(r)[-500:])
@@ -1172,7 +1179,7 @@ def board_service_control(board: str, action: str) -> dict:
                    {"device": dev}, timeout=5)
         ok = True
     else:
-        r1 = _run_stm32_script("3_webui_stop.sh")
+        r1 = _run_stm32_script("stop.sh")
         ok = bool(r1.get("ok"))
         for _ in range(30):
             st = board_services_status()["boards"]["stm32"]

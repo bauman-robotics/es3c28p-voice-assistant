@@ -10,7 +10,8 @@ FT6336G, ES8311, MEMS-микрофон, динамик)**.
 ## Структура
 
 ```
-webui/                  веб-интерфейс (пути и подписи адаптированы под ESP32-S3)
+webui/                  общее окно ESP32/STM32 (профиль BOARD=esp32|stm32)
+stm32_webui/            лаунчер STM32-окна :8077 (тот же webui/app.py)
 assets/icons/           SVG-иконки приложения и статусов
 scripts/sh/             лаунчер Dock и его установка
 scripts/python/         демон статуса иконки (supervisor/webui)

@@ -19,6 +19,7 @@ import queue
 import threading
 import time
 from pathlib import Path
+from datetime import datetime
 
 import numpy as np
 import httpx
@@ -251,6 +252,11 @@ class Assistant:
         self._ring_started_at = 0.0
         self._ring_written = 0
         self._ring_recording = True
+        # Распознанные фразы, привязанные к аудио-часу кольца. В list лежат
+        # start/end в секундах от начала текущего аудио-сегмента (после
+        # последнего _ring_clear); при обрезании кольца старые записи удаляются.
+        self._ring_phrases = []
+        self._partial_start_audio = None
         self.paused = False              # пауза: поток идёт, в Vosk не отдаём
         self._prestarted = False         # поток включён до загрузки модели
         self._ready_logged = False       # отметка «готов» в лог (один раз)
@@ -680,6 +686,8 @@ class Assistant:
             self._ring_written = 0
             self._ring_started_at = time.time()
             self._ring_recording = True
+            self._ring_phrases.clear()
+            self._partial_start_audio = None
 
     def _ring_write(self, pcm) -> None:
         if self.record_ring_sec <= 0 or not self._ring_recording:
@@ -693,6 +701,9 @@ class Assistant:
             self._ring_written += len(data)
             if len(self._ring) > max_bytes:
                 del self._ring[:len(self._ring) - max_bytes]
+                base = (self._ring_written - len(self._ring)) / (VOSK_RATE * 2)
+                self._ring_phrases = [p for p in self._ring_phrases
+                                      if float(p.get("end", 0)) > base]
 
     def ring_state(self) -> dict:
         with self._ring_lock:
@@ -705,6 +716,7 @@ class Assistant:
             "ring_total": round(total / (VOSK_RATE * 2), 2),
             "ring_started_at": started,
             "ring_recording": bool(self._ring_recording),
+            "ring_phrases": len(self._ring_phrases),
         }
 
     def ring_wav(self, clear: bool = False) -> bytes:
@@ -724,6 +736,65 @@ class Assistant:
             w.setframerate(VOSK_RATE)
             w.writeframes(pcm)
         return buf.getvalue()
+
+    def ring_export(self, clear: bool = False) -> dict:
+        """Снимок кольца: WAV + JSONL-лог фраз с таймкодами от начала файла.
+
+        Оба снимка берутся под одним lock. Если clear=True (идёт запись),
+        аудио и журнал фраз начинают новый сегмент с нуля; если False —
+        остановленный буфер сохраняется для разбора.
+        """
+        bps = VOSK_RATE * 2
+        with self._ring_lock:
+            pcm = bytes(self._ring)
+            written = self._ring_written
+            base_s = max(0.0, (written - len(self._ring)) / bps)
+            duration = len(pcm) / bps
+            wall_start = self._ring_started_at + base_s
+            phrases = []
+            for p in self._ring_phrases:
+                st = max(0.0, float(p.get("start", 0.0)) - base_s)
+                en = min(duration, float(p.get("end", 0.0)) - base_s)
+                if en <= 0 or st >= duration or en <= st:
+                    continue
+                item = {"t_start": round(st, 3), "t_end": round(en, 3),
+                        "text": p.get("text", ""), "cmd": p.get("cmd")}
+                if p.get("words"):
+                    item["words"] = [{"t_start": round(max(0.0, float(w.get("start", 0.0)) - base_s), 3),
+                                      "t_end": round(max(0.0, float(w.get("end", 0.0)) - base_s), 3),
+                                      "word": w.get("word", "")}
+                                     for w in p["words"]]
+                phrases.append(item)
+            if clear:
+                self._ring.clear()
+                self._ring_written = 0
+                self._ring_started_at = time.time()
+                self._ring_recording = True
+                self._ring_phrases.clear()
+                self._partial_start_audio = None
+        import io
+        import wave
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(VOSK_RATE)
+            w.writeframes(pcm)
+        meta = {
+            "type": "meta", "version": 1,
+            "sample_rate": VOSK_RATE, "channels": 1, "sample_width": 2,
+            "duration_s": round(duration, 3),
+            "audio_start": datetime.fromtimestamp(wall_start).isoformat(timespec="seconds"),
+            "time_base": "seconds from the first audio sample in the WAV",
+            "asr_backend": self.asr_backend,
+            "created": datetime.now().isoformat(timespec="seconds"),
+        }
+        lines = [json.dumps(meta, ensure_ascii=False)]
+        lines += [json.dumps({"type": "phrase", **p}, ensure_ascii=False)
+                  for p in phrases]
+        return {"wav": buf.getvalue(), "jsonl": "\n".join(lines) + "\n",
+                "phrases": phrases, "duration": duration, "base_s": base_s,
+                "wall_start": wall_start}
 
     async def _remote_open(self) -> None:
         if self._remote_sid:
@@ -834,12 +905,18 @@ class Assistant:
                 else:
                     res = None
                     part = json.loads(rec.PartialResult()).get("partial", "")
+                    if part and self._partial_start_audio is None:
+                        self._partial_start_audio = max(
+                            0.0, self._ring_written / (VOSK_RATE * 2)
+                            - len(pcm16) / VOSK_RATE)
         except Exception:             # noqa: BLE001
             return
         if done:
             text = ((res or {}).get("text") or "").strip()
             if text:
-                self._add_phrase(text)
+                self._add_phrase(text, words=(res or {}).get("result"),
+                                 start_hint=self._partial_start_audio)
+            self._partial_start_audio = None
         else:
             self.partial = part
 
@@ -929,7 +1006,8 @@ class Assistant:
         except asyncio.CancelledError:
             raise
 
-    def _add_phrase(self, text: str) -> None:
+    def _add_phrase(self, text: str, words: list | None = None,
+                    start_hint: float | None = None) -> None:
         word, cmd = (None, None)
         # Реле — отдельный локальный слой. Строгая команда выполняется до LLM;
         # похожая, но некорректная фраза тоже не уходит в модель.
@@ -946,6 +1024,45 @@ class Assistant:
                 word, cmd = None, None
             else:
                 word, cmd = match_command(text)
+        # Журнал для машинного обучения: привязываем фразу к аудио-часу
+        # кольца. Для Vosk есть точные границы слов; для ops — начало
+        # текущей частичной фразы, иначе конец фразы.
+        try:
+            bps = VOSK_RATE * 2
+            with self._ring_lock:
+                if self._ring_recording:
+                    end_abs = self._ring_written / bps
+                    rel_words = []
+                    dur = 0.0
+                    ws = []
+                    if words:
+                        ws = [(float(w.get("start", 0.0)),
+                               float(w.get("end", 0.0)), str(w.get("word", "")))
+                              for w in words]
+                        if ws:
+                            lo = min(x[0] for x in ws)
+                            hi = max(x[1] for x in ws)
+                            dur = max(0.0, hi - lo)
+                    if start_hint is not None:
+                        start_abs = min(end_abs, max(0.0, float(start_hint)))
+                    else:
+                        start_abs = max(0.0, end_abs - dur)
+                    if ws:
+                        # слова храним в аудио-часе кольца (абсолютно),
+                        # к началу текущего файла их пересчитает ring_export
+                        lo = min(x[0] for x in ws)
+                        rel_words = [{"start": round(start_abs + x[0] - lo, 3),
+                                      "end": round(start_abs + x[1] - lo, 3),
+                                      "word": x[2]} for x in ws]
+                    if end_abs > start_abs:
+                        self._ring_phrases.append({
+                            "start": round(start_abs, 3),
+                            "end": round(end_abs, 3),
+                            "text": text, "cmd": cmd,
+                            "words": rel_words,
+                        })
+        except Exception:                             # noqa: BLE001
+            pass
         self.phrases.append({"text": text, "t": time.strftime("%H:%M:%S"),
                              "cmd": cmd})
         if self.clipboard and text:
@@ -1132,9 +1249,15 @@ class Assistant:
                                     await self._remote_open()
                                     self._remote_reset = False
                                 self._ring_write(x16)
+                                pos = self._ring_written / (VOSK_RATE * 2)
                                 final, part = await self._remote_feed(x16.tobytes())
                                 if final:
-                                    self._add_phrase(final)
+                                    self._add_phrase(final,
+                                                     start_hint=self._partial_start_audio)
+                                    self._partial_start_audio = None
+                                elif part and self._partial_start_audio is None:
+                                    self._partial_start_audio = max(
+                                        0.0, pos - len(x16) / VOSK_RATE)
                                 self.partial = part
                             except Exception as e:           # noqa: BLE001
                                 self.error = f"ASR ops: {e}"

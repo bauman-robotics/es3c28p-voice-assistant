@@ -50,6 +50,7 @@ data/compare/
 data/compare_variants/
 
 data/asr_settings.json
+data/asr_settings.stm32.json
 
 data/speaker_settings.json
 
@@ -72,3 +73,9 @@ data/relay4_state.json
 data/debug/
 
 data/recordings/
+
+stm32_webui/logs/
+stm32_webui/run/
+stm32_webui/__pycache__/
+
+data/photos/uploads/

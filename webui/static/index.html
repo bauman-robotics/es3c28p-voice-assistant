@@ -39,7 +39,7 @@
        padding:11px 16px;font:600 13px "Noto Sans";cursor:pointer;border-radius:0}
   .tab:hover{color:var(--fg);background:var(--panel2)}
   .tab.active{color:var(--fg);border-bottom-color:var(--green)}
-  main{padding:14px 18px 40px;max-width:1240px;margin:0 auto}
+  main{padding:14px 18px 40px;max-width:1600px;margin:0 auto}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
   /* У элементов грида по умолчанию min-width:auto — длинная неразрывная
      строка (например счётчики с nowrap) растягивает колонку и вёрстка
@@ -89,6 +89,28 @@
   .field:last-child{border-bottom:0}
   .field label{font-size:13px}
   .field small{display:block;color:var(--dim);font-size:11px}
+  /* Ассистент: слева управление, справа отдельное окно ответов LLM. */
+  .asr-layout{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(420px,.9fr);
+              gap:14px;align-items:start}
+  .asr-left{display:grid;gap:14px;min-width:0}
+  .asr-right{min-width:0;position:sticky;top:82px}
+  .asr-log{height:clamp(150px,24vh,280px);overflow-y:auto;overflow-x:hidden;
+           font-family:ui-monospace,monospace;font-size:14px;line-height:1.6;
+           color:#9fe0a8;background:#040a04;border:1px solid #2a6030;
+           border-radius:6px;padding:10px;white-space:pre-wrap}
+  .llm-answer{height:clamp(360px,62vh,760px);overflow-y:auto;overflow-x:hidden;
+              background:#100f0e;border:1px solid var(--line);border-radius:6px;
+              padding:12px;scroll-behavior:smooth}
+  .llm-msg{margin:0 0 12px;padding:9px 10px;border:1px solid #2a6030;
+           border-radius:5px;background:#1d2a1d;white-space:pre-wrap;
+           overflow-wrap:anywhere;line-height:1.5}
+  .llm-time{font-size:11px;color:var(--dim);margin-bottom:3px}
+  .llm-empty{color:#4a6b4f}
+  @media(max-width:1200px){
+    .asr-layout{grid-template-columns:1fr}
+    .asr-right{position:static}
+    .llm-answer{height:clamp(300px,45vh,520px)}
+  }
   .hidden{display:none}
   #prev{max-height:300px;object-fit:contain}
   .md h1,.md h2,.md h3{color:var(--fg);margin:1.1em 0 .5em;line-height:1.25}
@@ -501,105 +523,119 @@
 
   <!-- Снимок -->
   <section id="tab-asr" class="hidden">
-    <div class="grid">
-      <div class="card" style="min-width:0">
-        <h2>Ассистент: речь → текст</h2>
-        <p class="muted">Непрерывный поток с микрофона платы (16 740 Гц → 16 кГц)
-           распознаётся на ПК моделью Vosk. Фразы с командой плата выполняет.</p>
+    <div class="asr-layout">
+      <div class="asr-left">
+        <div class="card" style="min-width:0">
+          <h2>Ассистент: речь → текст</h2>
+          <p class="muted">Непрерывный поток с микрофона платы (16 740 Гц → 16 кГц)
+             распознаётся на ПК моделью Vosk. Фразы с командой плата выполняет.</p>
 
-        <div class="row">
-          <label>Распознавание
-            <select id="asr-backend" onchange="asrSetBackend(this.value)">
-              <option value="local">локально (Vosk на этом ПК)</option>
-              <option value="ops">на ops (192.168.31.53:18080)</option>
-            </select>
-          </label>
-          <label>Модель
-            <select id="asr-model" onchange="asrSaveSettings()"></select>
-            <span class="muted" id="asr-model-info"></span>
-          </label>
-        </div>
-        <div class="row">
-          <label>Усиление
-            <select id="asr-gain">
-              <option value="0">x1</option>
-              <option value="1">x2</option>
-              <option value="2">x4</option>
-              <option value="3">x8</option>
-              <option value="4">x16</option>
-              <option value="5" selected>x32</option>
-              <option value="6">x64</option>
-            </select>
-          </label>
-          <label class="muted"><input type="checkbox" id="asr-cmds">
-            выполнять команды платы</label>
-          <label class="muted"><input type="checkbox" id="asr-clip">
-            копировать в чат (буфер)</label>
-          <label>Экран платы
-            <select id="asr-screen">
-              <option value="2" selected>распознанный текст</option>
-              <option value="1">визуализация</option>
-              <option value="0">не трогать</option>
-            </select>
-          </label>
-          <button id="asr-btn" onclick="asrToggle()">Слушать</button>
-          <button class="ghost" onclick="asrPause()">Пауза</button>
-          <button class="ghost" onclick="asrResume()">Продолжить</button>
-          <button onclick="asrClear()">Очистить</button>
-        </div>
-        <div class="row" style="margin-top:8px">
-          <label class="muted"><input type="checkbox" id="asr-llm">
-            общение с LLM</label>
-          <label>Голос LLM
-            <select id="asr-tts">
-              <option value="piper" selected>Piper (локально)</option>
-              <option value="yandex">Yandex (облако)</option>
-              <option value="silero">Silero (медленно)</option>
-            </select>
-          </label>
-          <label>Роль
-            <select id="asr-prompt"></select>
-          </label>
-        </div>
-        <p class="muted" style="margin:6px 0 0">В режиме LLM локальные команды
-           платы выполняются без обращения к модели; в LLM уходит только
-           свободная речь после конца фразы. Промпт роли передаётся в system.</p>
-        <div class="row" style="margin-top:8px">
-          <button class="ghost small" id="vt-start" onclick="voiceTestStart()">▶ Тест голосов LLM</button>
-          <button class="ghost small" id="vt-stop" onclick="voiceTestStop()" disabled>⏹ Остановить</button>
-          <button class="ghost small" onclick="voiceTestCopy()" title="Скопировать путь к папке результатов">📋 Путь к папке</button>
-          <span class="muted" id="vt-status"></span>
-        </div>
-        <div class="row" style="margin-top:6px; align-items:center">
-          <label>🔊 Громкость аудиокарты
-            <input type="range" id="host-vol-range" min="0" max="300" step="1"
-                   value="100" oninput="hostVolInput(this.value)">
-            <input type="number" id="host-vol-num" min="0" max="300" step="1"
-                   value="100" oninput="hostVolInput(this.value)">
-            <span class="muted" id="host-vol-state">…</span>
-          </label>
-          <span class="muted">вопросы теста идут через звуковую карту</span>
+          <div class="row">
+            <label>Распознавание
+              <select id="asr-backend" onchange="asrSetBackend(this.value)">
+                <option value="local">локально (Vosk на этом ПК)</option>
+                <option value="ops">на ops (192.168.31.53:18080)</option>
+              </select>
+            </label>
+            <label>Модель
+              <select id="asr-model" onchange="asrSaveSettings()"></select>
+              <span class="muted" id="asr-model-info"></span>
+            </label>
+          </div>
+          <div class="row">
+            <label>Усиление
+              <select id="asr-gain">
+                <option value="0">x1</option>
+                <option value="1">x2</option>
+                <option value="2">x4</option>
+                <option value="3">x8</option>
+                <option value="4">x16</option>
+                <option value="5" selected>x32</option>
+                <option value="6">x64</option>
+              </select>
+            </label>
+            <label class="muted"><input type="checkbox" id="asr-cmds">
+              выполнять команды платы</label>
+            <label class="muted"><input type="checkbox" id="asr-clip">
+              копировать в чат (буфер)</label>
+            <label>Экран платы
+              <select id="asr-screen">
+                <option value="2" selected>распознанный текст</option>
+                <option value="1">визуализация</option>
+                <option value="0">не трогать</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <button id="asr-btn" onclick="asrToggle()">Слушать</button>
+            <button class="ghost" onclick="asrPause()">Пауза</button>
+            <button class="ghost" onclick="asrResume()">Продолжить</button>
+            <button class="ghost" onclick="asrClear()">Очистить</button>
+            <span class="muted" id="asr-status"
+                  style="white-space:nowrap;flex:0 0 auto;min-width:104px">не работает</span>
+          </div>
+          <div class="muted" id="asr-info" style="margin-top:6px;white-space:normal;
+               overflow-wrap:anywhere;line-height:1.45;min-height:2.9em"></div>
         </div>
 
-        <div class="row" style="margin-top:10px">
-          <span class="muted" id="asr-status"
-                style="white-space:nowrap;flex:0 0 auto;min-width:104px">не работает</span>
+        <div class="card" style="min-width:0">
+          <h2>Ответы и озвучка</h2>
+          <div class="row">
+            <label class="muted"><input type="checkbox" id="asr-llm">
+              общение с LLM</label>
+            <label>Голос LLM
+              <select id="asr-tts">
+                <option value="piper" selected>Piper (локально)</option>
+                <option value="yandex">Yandex (облако)</option>
+                <option value="silero">Silero (медленно)</option>
+              </select>
+            </label>
+            <label>Роль
+              <select id="asr-prompt"></select>
+            </label>
+          </div>
+          <p class="muted" style="margin:6px 0 0">В режиме LLM локальные команды
+             платы выполняются без обращения к модели; в LLM уходит только
+             свободная речь после конца фразы. Промпт роли передаётся в system.</p>
+          <div class="row" style="margin-top:8px">
+            <button class="ghost small" id="vt-start" onclick="voiceTestStart()">▶ Тест голосов LLM</button>
+            <button class="ghost small" id="vt-stop" onclick="voiceTestStop()" disabled>⏹ Остановить</button>
+            <button class="ghost small" onclick="voiceTestCopy()" title="Скопировать путь к папке результатов">📋 Путь к папке</button>
+            <span class="muted" id="vt-status"></span>
+          </div>
+          <div class="row" style="margin-top:6px; align-items:center">
+            <label>🔊 Громкость аудиокарты
+              <input type="range" id="host-vol-range" min="0" max="300" step="1"
+                     value="100" oninput="hostVolInput(this.value)">
+              <input type="number" id="host-vol-num" min="0" max="300" step="1"
+                     value="100" oninput="hostVolInput(this.value)">
+              <span class="muted" id="host-vol-state">…</span>
+            </label>
+            <span class="muted">вопросы теста идут через звуковую карту</span>
+          </div>
         </div>
-        <!-- Счётчики отдельной строкой во всю ширину и с переносом: раньше
-             они обрезались многоточием. Высота зарезервирована (2 строки),
-             чтобы окно не дёргалось, когда текст короче. -->
-        <div class="muted" id="asr-info" style="margin-top:6px;white-space:normal;
-             overflow-wrap:anywhere;line-height:1.45;min-height:2.9em"></div>
 
-        <!-- Высота ФИКСИРОВАННАЯ: с min/max окно росло по мере фраз и
-             страница прыгала. Внутри два блока: строки и «недописанное». -->
-        <div id="asr-log" style="margin-top:12px;height:340px;
-             overflow-y:auto;overflow-x:hidden;
-             font-family:ui-monospace,monospace;font-size:14px;
-             line-height:1.6;color:#9fe0a8;background:#040a04;border:1px solid #2a6030;
-             border-radius:6px;padding:10px;white-space:pre-wrap">
-          <div id="asr-lines"></div>
-          <div id="asr-partial" style="color:#5f8f66"></div>
+        <div class="card" style="min-width:0">
+          <h2>Распознанные фразы</h2>
+          <div id="asr-log" class="asr-log">
+            <div id="asr-lines"></div>
+            <div id="asr-partial" style="color:#5f8f66"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="asr-right">
+        <div class="card" style="min-width:0">
+          <h2>Ответ LLM</h2>
+          <div class="row" style="margin-bottom:8px">
+            <span class="muted" id="llm-answer-state">нет ответа</span>
+            <span class="spacer"></span>
+            <button class="ghost small" onclick="llmCopy()">📋 Копировать</button>
+            <button class="ghost small" onclick="llmClear()">Очистить</button>
+          </div>
+          <div id="llm-answer" class="llm-answer">
+            <div class="muted llm-empty">пока нет ответа LLM</div>
+          </div>
         </div>
       </div>
     </div>
@@ -1200,6 +1236,7 @@ function asrRender(st) {
   }
 
   asrStats(st);   /* счётчики плитками — числа не сдвигают соседей */
+  llmRender(st);
 
   /* Инкрементально: дописываем только новые фразы, «недописанное» обновляем
    * отдельным блоком. Полная перерисовка каждые 800 мс заставляла браузер
@@ -1228,6 +1265,54 @@ function asrRender(st) {
   part.style.color = empty ? '#4a6b4f' : '#5f8f66';
 }
 
+let llmLastReply = '';
+
+function llmRender(st) {
+  const box = document.getElementById('llm-answer');
+  const label = document.getElementById('llm-answer-state');
+  if (!box) return;
+  const reply = String(st.llm_reply || '').trim();
+  if (st.llm_busy && !reply) llmLastReply = '';
+  if (reply && reply !== llmLastReply) {
+    const empty = box.querySelector('.llm-empty');
+    if (empty) empty.remove();
+    const d = document.createElement('div');
+    d.className = 'llm-msg';
+    const t = document.createElement('div');
+    t.className = 'llm-time';
+    t.textContent = new Date().toLocaleTimeString('ru-RU');
+    const txt = document.createElement('div');
+    txt.textContent = reply;
+    d.append(t, txt);
+    box.appendChild(d);
+    llmLastReply = reply;
+    box.scrollTop = box.scrollHeight;
+  }
+  if (label) {
+    if (st.llm_busy) label.textContent = st.llm_error ? ('ошибка: ' + st.llm_error) :
+      ('LLM: ' + (st.llm_status || 'думаю') + '…');
+    else if (st.llm_error) label.textContent = 'ошибка: ' + st.llm_error;
+    else label.textContent = llmLastReply ? 'готово' : 'нет ответа';
+  }
+}
+
+function llmClear() {
+  const box = document.getElementById('llm-answer');
+  if (!box) return;
+  box.innerHTML = '<div class="muted llm-empty">пока нет ответа LLM</div>';
+  const label = document.getElementById('llm-answer-state');
+  if (label) label.textContent = 'нет ответа';
+  /* llmLastReply оставляем, чтобы тот же ответ не вернулся при следующем опросе */
+}
+
+async function llmCopy() {
+  const label = document.getElementById('llm-answer-state');
+  if (!llmLastReply) { if (label) label.textContent = 'нет ответа для копирования'; return; }
+  if (window.copyToClipboard) await copyToClipboard(llmLastReply);
+  else if (navigator.clipboard) await navigator.clipboard.writeText(llmLastReply);
+  if (label) label.textContent = 'ответ скопирован';
+}
+
 /* Счётчики плитками: у каждого числа своя фиксированная ширина, поэтому при
  * изменении значения («ур. 200» -> «ур. 1200») соседние плитки не сдвигаются
  * и «перевзводов» не перескакивает. Перерисовка — только при смене значений. */
@@ -1246,7 +1331,6 @@ function asrStats(st) {
   if (st.llm_mode) {
     items.push(['LLM', st.llm_busy ? (st.llm_status || '…') :
                 (st.llm_error ? 'ошибка' : 'вкл'), '']);
-    if (st.llm_reply) items.push(['ответ', st.llm_reply.slice(0, 80), '']);
   }
 
   const sig = JSON.stringify(items);

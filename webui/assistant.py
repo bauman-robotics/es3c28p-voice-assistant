@@ -107,8 +107,8 @@ def match_command(text: str):
 _RELAY_NOUN = r"(?:реле|канал|контакт)"
 _RELAY_START = ("старт", "старта", "стар", "стартовать", "запуск", "запусти",
                 "включи", "включить", "вкл", "замкни")
-_RELAY_STOP = ("стоп", "стопа", "стол", "останови", "выключи", "выключить",
-               "выкл", "разомкни")
+_RELAY_STOP = ("стоп", "стопа", "стол", "сто", "останови", "выключи",
+               "выключить", "выкл", "разомкни")
 _RELAY_NUM = {
     "один": 1, "первый": 1, "первое": 1, "1": 1,
     "два": 2, "второй": 2, "второе": 2, "2": 2,
@@ -124,48 +124,47 @@ def _norm_voice(text: str) -> str:
     return s
 
 
-def match_relay_command(text: str):
-    """«реле старт один» → RELAY:1:1; «реле стоп один» → RELAY:1:0.
+_RELAY_PREFIX_ALIASES = (
+    # Наблюдаемые ошибки Vosk на «реле старт/стоп один-два».
+    ("ли одиннадцатая", "реле один старт"),
+    ("или триста", "реле три старт"),
+    ("вест мертвы", "реле старт"),
+    ("вест мертвый", "реле старт"),
+    ("вест мертвые", "реле старт"),
+    ("ключ в", "реле"),
+    ("ключ", "реле"),
+    ("в роли", "реле"),
+    ("в роле", "реле"),
+    ("рестарт", "реле старт"),
+    ("рэле", "реле"),
+    ("релле", "реле"),
+    ("рели", "реле"),
+    ("лестер", "реле старт"),
+    ("леста", "реле старт"),
+    ("или", "реле"),
+)
 
-    Локальными считаются только фразы, начинающиеся с «реле» (после
-    необязательного «пожалуйста»/«ассистент»). Всё остальное — свобода LLM.
-    """
-    s = _norm_voice(text)
-    # Типичные ошибки Vosk / Whisper на слове «реле» из похожего проекта
-    # BPI: вместо него распознаются «или», «в роли», «лестер», «вест мертвы».
-    # Добавляем только известные варианты и только в начале команды.
-    prefix_aliases = (
-        ("вест мертвы", "реле старт"),
-        ("вест мертвый", "реле старт"),
-        ("вест мертвые", "реле старт"),
-        ("в роли", "реле"),
-        ("в роле", "реле"),
-        ("рестарт", "реле старт"),
-        ("рэле", "реле"),
-        ("релле", "реле"),
-        ("рели", "реле"),
-        ("лестер", "реле старт"),
-        ("леста", "реле старт"),
-        ("или", "реле"),
-    )
-    for src, dst in prefix_aliases:
-        if s == src or s.startswith(src + " "):
-            s = dst + s[len(src):]
-            break
-    s = re.sub(r"^реле\s+старта(?=\s|$)", "реле старт", s)
+
+def _apply_relay_aliases(s: str) -> str:
+    for src, dst in _RELAY_PREFIX_ALIASES:
+        s = re.sub(r"(?<!\w)" + re.escape(src) + r"(?!\w)", dst, s)
+    s = re.sub(r"реле\s+старта(?=\s|$)", "реле старт", s)
+    return s
+
+
+def _match_relay_segment(s: str):
+    """Разобрать один сегмент, начинающийся с «реле»."""
     if not re.match(r"^реле(?:\s|$)", s):
         return None
     s = s[4:].strip()
     num = r"(один|первый|первое|1|два|второй|второе|2|три|третий|третье|3|четыре|четвертый|четвертое|4)"
     allnum = r"(все|всех)"
-    act = r"(старт|запусти|включи|включить|вкл|замкни|стоп|останови|выключи|выключить|вкл|разомкни)"
+    act = r"(старт|запусти|включи|включить|вкл|замкни|стоп|останови|выключи|выключить|разомкни)"
     patterns = [
         (rf"^(?:номер\s+)?{num}\s+{act}$", False),
         (rf"^{allnum}\s+{act}$", False),
-        (rf"^(?:номер\s+)?{num}\s+{act}$", False),
         (rf"^{act}(?:\s+номер)?\s+{num}$", True),
         (rf"^{act}\s+{allnum}$", True),
-        (rf"^{allnum}\s+{act}$", False),
     ]
     for pat, act_first in patterns:
         m = re.match(pat, s)
@@ -188,25 +187,41 @@ def match_relay_command(text: str):
             if not channel:
                 continue
         return f"RELAY:{channel}:{state}"
-    # Гибкий вариант в духе BPI: между «реле», действием и номером могут
-    # быть лишние слова. Сначала проверяются строгие шаблоны выше.
-    rest = s
-    words = rest.split()
-    if words:
-        channel = None
-        state = None
-        for w in words:
-            if w in ("все", "всех"):
-                channel = 0
-            elif w in _RELAY_NUM:
-                channel = _RELAY_NUM[w]
-            if w in _RELAY_START:
-                state = 1
-            elif w in _RELAY_STOP:
-                state = 0
-        if channel is not None and state is not None:
-            return f"RELAY:{channel}:{state}"
+    # Гибкий вариант в духе BPI: лишние слова между «реле», действием и
+    # номером. Сначала проверяются строгие шаблоны выше.
+    words = s.split()
+    channel = None
+    state = None
+    for w in words:
+        if w in ("все", "всех"):
+            channel = 0
+        elif w in _RELAY_NUM:
+            channel = _RELAY_NUM[w]
+        if w in _RELAY_START:
+            state = 1
+        elif w in _RELAY_STOP:
+            state = 0
+    if channel is not None and state is not None:
+        return f"RELAY:{channel}:{state}"
     return None
+
+
+def match_relay_commands(text: str) -> list[str]:
+    """Все реле-команды в одной распознанной фразе."""
+    s = _apply_relay_aliases(_norm_voice(text))
+    out: list[str] = []
+    # Несколько команд в одной фразе: «реле один старт реле два старт».
+    for part in re.split(r"(?=\bреле(?:\s|$))", s):
+        marker = _match_relay_segment(part.strip())
+        if marker:
+            out.append(marker)
+    return out
+
+
+def match_relay_command(text: str):
+    """Первый маркер реле-команды (совместимость)."""
+    cmds = match_relay_commands(text)
+    return cmds[0] if cmds else None
 
 
 def looks_like_relay_command(text: str) -> bool:
@@ -918,9 +933,9 @@ class Assistant:
         word, cmd = (None, None)
         # Реле — отдельный локальный слой. Строгая команда выполняется до LLM;
         # похожая, но некорректная фраза тоже не уходит в модель.
-        relay_cmd = match_relay_command(text)
-        if relay_cmd:
-            word, cmd = "реле", relay_cmd
+        relay_cmds = match_relay_commands(text)
+        if relay_cmds:
+            word, cmd = "реле", ",".join(relay_cmds)
         elif looks_like_relay_command(text):
             word, cmd = "реле", "RELAY:invalid"
         elif self.cmds_on or self.llm_mode:
@@ -946,7 +961,10 @@ class Assistant:
         if self.screen == 2:
             self._outbox.append(text)
         if cmd:
-            self._outbox.append(cmd)
+            if relay_cmds:
+                self._outbox.extend(relay_cmds)
+            else:
+                self._outbox.append(cmd)
         elif self.llm_mode and text and self._llm_queue is not None \
                 and self._loop is not None:
             # _add_phrase может вызываться из потока Vosk — будим event loop.

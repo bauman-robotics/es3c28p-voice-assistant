@@ -290,7 +290,7 @@ def _get_writer(dev: str, baud: int):
 # USB-реле LCUS-4 (CH340, 9600 8N1): отдельный супервизор не нужен
 # --------------------------------------------------------------------------- #
 def _relay_cfg() -> dict:
-    out = {"port": "auto", "baud": 9600, "pulse_ms": 500,
+    out = {"port": "auto", "baud": 9600,
            "channels": ["Канал 1", "Канал 2", "Канал 3", "Канал 4"]}
     for path in (RELAY_DEFAULTS, RELAY_CFG):
         try:
@@ -301,7 +301,6 @@ def _relay_cfg() -> dict:
             continue
     try:
         out["baud"] = int(out.get("baud") or 9600)
-        out["pulse_ms"] = max(50, min(10000, int(out.get("pulse_ms") or 500)))
         ch = list(out.get("channels") or [])
         out["channels"] = (ch + ["Канал 1", "Канал 2", "Канал 3", "Канал 4"])[:4]
     except Exception:
@@ -429,20 +428,6 @@ def relay_all(state: int) -> dict:
         if not r.get("ok"):
             return r
     return {**relay_status(), "ok": True, "all": bool(state)}
-
-
-def relay_pulse(channel: int, ms: int | None = None) -> dict:
-    if channel not in (1, 2, 3, 4):
-        return {"ok": False, "detail": "канал 1..4"}
-    ms = max(50, min(10000, int(ms if ms is not None else _relay_cfg()["pulse_ms"])))
-    r1 = relay_cmd(channel, 1)
-    if not r1.get("ok"):
-        return r1
-    time.sleep(ms / 1000.0)
-    r2 = relay_cmd(channel, 0)
-    if not r2.get("ok"):
-        return r2
-    return {**r2, "ok": True, "pulse_ms": ms, "channel": channel}
 
 
 def relay_connect(port: str) -> dict:
@@ -1949,7 +1934,7 @@ ROUTES = [
     ("POST", "/api/audio/play", "{name} — проиграть файл через ESP32"),
     ("GET", "/api/relay4/ports", "найти USB-реле CH340"),
     ("GET", "/api/relay4/status", "статус 4-канального реле"),
-    ("POST", "/api/relay4/on|off|set|all|pulse", "управление каналами 1..4"),
+    ("POST", "/api/relay4/on|off|set|all", "управление каналами 1..4"),
     ("GET", "/api/assistant/voice_test/state", "состояние теста голосов"),
     ("POST", "/api/assistant/voice_test/{start,stop}", "запуск/остановка теста"),
     ("GET", "/api/audio/player", "состояние плеера"),
@@ -2108,10 +2093,6 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "POST" and path == "/api/relay4/all":
                 b = self._body()
                 self._send(relay_all(int(b.get("state") or 0)))
-            elif method == "POST" and path == "/api/relay4/pulse":
-                b = self._body()
-                self._send(relay_pulse(int(b.get("channel") or 0),
-                                       b.get("ms")))
             elif method == "POST" and path == "/api/relay4/connect":
                 b = self._body()
                 self._send(relay_connect(str(b.get("port") or "")))

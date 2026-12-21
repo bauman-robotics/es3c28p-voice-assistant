@@ -93,6 +93,77 @@ def match_command(text: str):
     return None, None
 
 
+# ---------------------------------------------------------------------------
+# Локальные команды USB-реле. Это отдельный, строгий слой перед LLM:
+# «реле один старт» никогда не уходит в модель, а сразу идёт в супервизор.
+# ---------------------------------------------------------------------------
+_RELAY_NOUN = r"(?:реле|канал|контакт)"
+_RELAY_START = ("старт", "запусти", "включи", "включить", "вкл", "замкни")
+_RELAY_STOP = ("стоп", "останови", "выключи", "выключить", "выкл", "разомкни")
+_RELAY_NUM = {
+    "один": 1, "первый": 1, "первое": 1, "1": 1,
+    "два": 2, "второй": 2, "второе": 2, "2": 2,
+    "три": 3, "третий": 3, "третье": 3, "3": 3,
+    "четыре": 4, "четвертый": 4, "четвертое": 4, "4": 4,
+}
+
+
+def _norm_voice(text: str) -> str:
+    s = str(text or "").lower().replace("ё", "е")
+    s = re.sub(r"[^а-яa-z0-9]+", " ", s).strip()
+    s = re.sub(r"^(?:пожалуйста|ассистент)\s+", "", s)
+    return s
+
+
+def match_relay_command(text: str):
+    """«реле один старт» → RELAY:1:1; «реле один стоп» → RELAY:1:0.
+
+    Возвращает None для всех фраз, не являющихся командой реле. Команды
+    разбираются до LLM и до общих голосовых команд платы.
+    """
+    s = _norm_voice(text)
+    num = r"(один|первый|первое|1|два|второй|второе|2|три|третий|третье|3|четыре|четвертый|четвертое|4)"
+    act = r"(старт|запусти|включи|включить|вкл|замкни|стоп|останови|выключи|выключить|выкл|разомкни)"
+    patterns = [
+        rf"^(?:{_RELAY_NOUN})(?: номер)? {num} {act}$",
+        rf"^(первое|первый|второй|второе|третий|третье|четвертый|четвертое) (?:{_RELAY_NOUN}) {act}$",
+        rf"^(все|всех) (?:реле|каналы|контакты) {act}$",
+        rf"^(?:{_RELAY_NOUN}) (все|всех) {act}$",
+        rf"^{act} (?:{_RELAY_NOUN})(?: номер)? {num}$",
+    ]
+    for pat in patterns:
+        m = re.match(pat, s)
+        if not m:
+            continue
+        if len(m.groups()) != 2:
+            continue
+        if pat is patterns[4]:
+            a, n = m.groups()
+        else:
+            n, a = m.groups()
+        if a in _RELAY_START:
+            state = 1
+        elif a in _RELAY_STOP:
+            state = 0
+        else:
+            continue
+        if n in ("все", "всех"):
+            channel = 0
+        else:
+            channel = _RELAY_NUM.get(n)
+            if not channel:
+                continue
+        return f"RELAY:{channel}:{state}"
+    return None
+
+
+def looks_like_relay_command(text: str) -> bool:
+    """Фраза про реле с действием, но не по шаблону — не отдавать в LLM."""
+    s = _norm_voice(text)
+    return bool(re.search(r"\b(?:реле|канал|контакт)\b", s) and
+                re.search(r"\b(?:старт|стоп|включ|выключ|вкл|выкл|замкни|разомкни|запусти)\b", s))
+
+
 class Assistant:
     """Состояние и задача распознавания. Один экземпляр на процесс."""
 
@@ -716,7 +787,14 @@ class Assistant:
 
     def _add_phrase(self, text: str) -> None:
         word, cmd = (None, None)
-        if self.cmds_on or self.llm_mode:
+        # Реле — отдельный локальный слой. Строгая команда выполняется до LLM;
+        # похожая, но некорректная фраза тоже не уходит в модель.
+        relay_cmd = match_relay_command(text)
+        if relay_cmd:
+            word, cmd = "реле", relay_cmd
+        elif looks_like_relay_command(text):
+            word, cmd = "реле", "RELAY:invalid"
+        elif self.cmds_on or self.llm_mode:
             word, cmd = match_command(text)
         self.phrases.append({"text": text, "t": time.strftime("%H:%M:%S"),
                              "cmd": cmd})
@@ -741,6 +819,28 @@ class Assistant:
                 self._loop.call_soon_threadsafe(self._enqueue_llm, text)
             except RuntimeError:
                 pass
+
+    async def _relay_action(self, marker: str) -> None:
+        """Выполнить RELAY:<канал>:<0/1> через наш супервизор (не через LLM)."""
+        try:
+            _, ch_s, st_s = marker.split(":")
+            ch, state = int(ch_s), int(st_s)
+        except Exception:
+            return
+        if marker == "RELAY:invalid" or ch not in (0, 1, 2, 3, 4) or state not in (0, 1):
+            print(f"[relay] не понял команду: {marker}")
+            return
+        if ch == 0:
+            path, body = "/api/relay4/all", {"state": state}
+        else:
+            path = "/api/relay4/on" if state else "/api/relay4/off"
+            body = {"channel": ch}
+        try:
+            r = await self._sup("POST", path, body, timeout=15)
+            if not r.get("ok"):
+                print(f"[relay] ошибка: {r.get('detail')}")
+        except Exception as e:                           # noqa: BLE001
+            print(f"[relay] супервизор недоступен: {e}")
 
     # ------------------------------------------------------------------
     async def _run(self) -> None:
@@ -873,6 +973,9 @@ class Assistant:
                 # отправить накопленное плате (фразы/команды)
                 while self._outbox:
                     line = self._outbox.pop(0)
+                    if str(line).startswith("RELAY:"):
+                        await self._relay_action(str(line))
+                        continue
                     try:
                         await self._sup("POST", "/api/uart/write",
                                         {"port": self._port, "baud": self._baud,

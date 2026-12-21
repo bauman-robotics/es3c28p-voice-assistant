@@ -195,6 +195,7 @@ async def probe_link(port: str) -> dict:
 MODELS_DIR = PROJ / "data" / "models"
 ASR_CFG = PROJ / "data" / "asr_settings.json"   # настройки ассистента (усиление и др.)   # каталоги моделей Vosk
 OUT_DIR = PROJ / "data" / "video"       # записи ассистента (asr_self.wav)
+RING_DEBUG_DIR = PROJ / "data" / "debug"  # снимок циклического ASR-буфера
 
 # что разрешено менять из веба: имя -> (подпись, тип, варианты)
 CFG_EDITABLE: dict[str, tuple[str, str, list[str] | None]] = {
@@ -1012,7 +1013,8 @@ class AudioPlayer:
     SPEAKER_LOCK держится на всю сессию.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, base_dir: Path | None = None) -> None:
+        self._dir = Path(base_dir) if base_dir is not None else AUDIO_DIR
         self.name = ""
         self.port = ""
         self._path: Path | None = None
@@ -1095,7 +1097,7 @@ class AudioPlayer:
         await self._kill_decoder()
 
     async def play(self, name: str, restart: bool = False) -> dict:
-        path = AUDIO_DIR / Path(name).name
+        path = self._dir / Path(name).name
         if not path.is_file():
             raise HTTPException(404, "аудиофайл не найден")
         await self._cancel_current()
@@ -1271,6 +1273,7 @@ class AudioPlayer:
 
 
 _audio_player = AudioPlayer()
+_ring_player = AudioPlayer(base_dir=RING_DEBUG_DIR)
 
 
 class AudioPlayBody(BaseModel):
@@ -1845,6 +1848,71 @@ async def api_assistant_state() -> dict:
     return {"ok": True, **st}
 
 
+def _ring_state(a) -> dict:
+    try:
+        return a.ring_state()
+    except Exception:                                  # noqa: BLE001
+        return {"ring_sec": 0, "ring_duration": 0, "ring_total": 0,
+                "ring_started_at": 0}
+
+
+@app.get("/api/assistant/ring")
+async def api_assistant_ring() -> dict:
+    a = await _get_assistant()
+    return {"ok": True, **_ring_state(a)}
+
+
+@app.get("/api/assistant/ring.wav")
+async def api_assistant_ring_wav():
+    a = await _get_assistant()
+    return Response(content=a.ring_wav(), media_type="audio/wav",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/assistant/ring/reset")
+async def api_assistant_ring_reset() -> dict:
+    a = await _get_assistant()
+    a._ring_clear()
+    return {"ok": True, **_ring_state(a)}
+
+
+@app.post("/api/assistant/ring/play")
+async def api_assistant_ring_play() -> dict:
+    a = await _get_assistant()
+    st = _ring_state(a)
+    if float(st.get("ring_duration") or 0) <= 0.01:
+        raise HTTPException(409, "буфер записи пуст")
+    RING_DEBUG_DIR.mkdir(parents=True, exist_ok=True)
+    path = RING_DEBUG_DIR / "ring_debug.wav"
+    path.write_bytes(a.ring_wav())
+    return await _ring_player.play(path.name, restart=True)
+
+
+@app.get("/api/assistant/ring/player")
+async def api_assistant_ring_player() -> dict:
+    return _ring_player.state()
+
+
+@app.post("/api/assistant/ring/pause")
+async def api_assistant_ring_pause() -> dict:
+    return _ring_player.pause()
+
+
+@app.post("/api/assistant/ring/resume")
+async def api_assistant_ring_resume() -> dict:
+    return _ring_player.resume()
+
+
+@app.post("/api/assistant/ring/stop")
+async def api_assistant_ring_stop() -> dict:
+    return await _ring_player.stop()
+
+
+@app.post("/api/assistant/ring/seek")
+async def api_assistant_ring_seek(body: AudioSeekBody) -> dict:
+    return _ring_player.seek(body.position)
+
+
 ECHO_LOCK = asyncio.Lock()
 
 
@@ -1971,6 +2039,7 @@ def _asr_save(a) -> None:
             "clipboard": a.clipboard, "model": a.model_name,
             "asr_backend": a.asr_backend,
             "llm_mode": a.llm_mode, "tts_engine": a.tts_engine,
+            "record_ring_sec": a.record_ring_sec,
         }, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception:                                  # noqa: BLE001
         pass
@@ -2288,6 +2357,11 @@ async def _apply_saved_settings() -> None:
     a.llm_mode = bool(cfg.get("llm_mode", a.llm_mode))
     if str(cfg.get("tts_engine") or "") in ("piper", "yandex", "silero"):
         a.tts_engine = str(cfg["tts_engine"])
+    if "record_ring_sec" in cfg:
+        try:
+            a.record_ring_sec = max(0.0, min(float(cfg["record_ring_sec"]), 600.0))
+        except Exception:                              # noqa: BLE001
+            pass
     if cfg.get("model"):
         await a.set_model(str(cfg["model"]))
     print(f"[asr] настройки: усиление x{1 << a.gain}, модель {a.model_name}, "

@@ -625,6 +625,41 @@
         </div>
 
         <div class="card" style="min-width:0">
+          <h2>Отладка распознавания</h2>
+          <div class="row" style="align-items:center;gap:8px">
+            <span class="muted">Запись (файл):</span>
+            <strong id="ring-rec-time">0:00 / 2:00</strong>
+            <span class="muted" id="ring-rec-state"></span>
+          </div>
+          <div class="row" style="margin-top:6px;align-items:center;gap:6px">
+            <label>Слушать через
+              <select id="ring-device" onchange="ringDeviceChange()">
+                <option value="pc">звуковую карту ПК</option>
+                <option value="esp">динамик ESP32</option>
+              </select>
+            </label>
+            <button class="ghost small" onclick="ringPlay()">▶ Играть</button>
+            <button class="ghost small" onclick="ringPause()">⏸ Пауза</button>
+            <button class="ghost small" onclick="ringStop()">⏹ Стоп</button>
+            <button class="ghost small" onclick="ringSeek(-5)">⏪ 5</button>
+            <button class="ghost small" onclick="ringSeek(5)">⏩ 5</button>
+            <span class="muted" id="ring-time">0:00 / 0:00</span>
+          </div>
+          <div class="row" style="margin-top:4px">
+            <input type="range" id="ring-seek" min="0" max="1000" value="0"
+                   style="flex:1;min-width:200px"
+                   oninput="ringSeekPreview(this.value)"
+                   onchange="ringSeekCommit(this.value)">
+          </div>
+          <div class="muted" id="ring-status" style="margin-top:4px"></div>
+          <audio id="ring-audio" preload="none" style="display:none"></audio>
+          <p class="muted" style="margin:6px 0 0">Пишется последние секунды
+             ровно того PCM (16 кГц mono), который уходит в распознаватель.
+             Время хранения — <code>record_ring_sec</code> в
+             <code>data/asr_settings.json</code>.</p>
+        </div>
+
+        <div class="card" style="min-width:0">
           <h2>Распознанные фразы</h2>
           <div id="asr-log" class="asr-log">
             <div id="asr-lines"></div>
@@ -1206,6 +1241,175 @@ async function micLiveToggle() {
 let asrTimer = null;
 let asrShown = 0;   /* сколько фраз уже нарисовано (для инкрементальной отрисовки) */
 
+/* ---------------------------------------------------------------
+ * Отладочный циклический буфер ASR: PC (HTML audio) или ESP32.
+ * ------------------------------------------------------------- */
+let ringDevice = 'pc';
+let ringPlayer = {};
+let ringPcReload = true;
+
+function ringTime(sec) {
+  sec = Math.max(0, Math.floor(Number(sec) || 0));
+  return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+}
+
+function ringSetTime(pos, dur) {
+  const t = document.getElementById('ring-time');
+  pos = Number(pos || 0); dur = Number(dur || 0);
+  if (t) t.textContent = ringTime(pos) + ' / ' + ringTime(dur);
+  const seek = document.getElementById('ring-seek');
+  if (seek && document.activeElement !== seek) {
+    seek.value = dur > 0 ? Math.round(Math.max(0, Math.min(dur, pos)) / dur * 1000) : 0;
+  }
+}
+
+function ringRender(st) {
+  const rec = document.getElementById('ring-rec-time');
+  if (rec) {
+    const d = Number(st.ring_duration || 0), limit = Number(st.ring_sec || 0);
+    rec.textContent = ringTime(d) + ' / ' + (limit > 0 ? ringTime(limit) : '—');
+  }
+  const rs = document.getElementById('ring-rec-state');
+  if (rs) rs.textContent = st.running ? 'идёт запись' : '';
+  const ra = document.getElementById('ring-audio');
+  if (ringDevice === 'pc' && ra && (!ra.src || ra.ended)) {
+    ringSetTime(0, Number(st.ring_duration || 0));
+  }
+}
+
+function ringPcSync() {
+  if (ringDevice !== 'pc') return;
+  const ra = document.getElementById('ring-audio');
+  if (!ra) return;
+  ringSetTime(ra.currentTime || 0, isFinite(ra.duration) ? ra.duration : 0);
+}
+
+function ringPcReset() {
+  const ra = document.getElementById('ring-audio');
+  if (!ra) return;
+  try { ra.pause(); } catch (e) {}
+  ra.removeAttribute('src');
+  try { ra.load(); } catch (e) {}
+  ringPcReload = true;
+}
+
+async function ringDeviceChange() {
+  const sel = document.getElementById('ring-device');
+  const next = sel ? sel.value : 'pc';
+  const old = ringDevice;
+  ringDevice = next;
+  // Останавливаем старый тракт, чтобы не играли два одновременно.
+  if (old === 'esp' || next === 'pc') {
+    try { await api('/api/assistant/ring/stop', {}); } catch (e) {}
+  }
+  ringPcReset();
+  ringSetTime(0, 0);
+  const st = document.getElementById('ring-status');
+  if (st) st.textContent = ringDevice === 'pc' ? 'вывод: звуковая карта ПК' : 'вывод: динамик ESP32';
+}
+
+async function ringPlay() {
+  const st = document.getElementById('ring-status');
+  if (ringDevice === 'pc') {
+    const ra = document.getElementById('ring-audio');
+    if (!ra) return;
+    if (!ra.src || ra.ended || ringPcReload) {
+      ringPcReload = false;
+      ra.src = '/api/assistant/ring.wav?ts=' + Date.now();
+      ra.load();
+    }
+    try { await ra.play(); if (st) st.textContent = 'играет через ПК'; }
+    catch (e) { if (st) st.textContent = 'ошибка воспроизведения: ' + (e.message || e); }
+    return;
+  }
+  try {
+    const r = await api('/api/assistant/ring/play', {});
+    if (!r.ok) { if (st) st.textContent = 'ошибка: ' + (r.detail || '?'); return; }
+    ringPlayer = r;
+    if (st) st.textContent = 'играет через динамик ESP32';
+    ringSetTime(r.position, r.duration);
+  } catch (e) { if (st) st.textContent = 'ошибка связи'; }
+}
+
+async function ringPause() {
+  if (ringDevice === 'pc') {
+    const ra = document.getElementById('ring-audio');
+    if (ra) ra.pause();
+    return;
+  }
+  try {
+    ringPlayer = await api('/api/assistant/ring/pause', {});
+    const st = document.getElementById('ring-status');
+    if (st) st.textContent = 'пауза';
+  } catch (e) {}
+}
+
+async function ringStop() {
+  const st = document.getElementById('ring-status');
+  if (ringDevice === 'pc') {
+    ringPcReset();
+    ringSetTime(0, 0);
+    if (st) st.textContent = 'остановлено';
+    return;
+  }
+  try {
+    ringPlayer = await api('/api/assistant/ring/stop', {});
+    ringSetTime(0, 0);
+    if (st) st.textContent = 'остановлено';
+  } catch (e) {}
+}
+
+async function ringSeek(delta) {
+  const target = Math.max(0, (ringDevice === 'pc'
+    ? Number(document.getElementById('ring-audio')?.currentTime || 0)
+    : Number(ringPlayer.position || 0)) + Number(delta));
+  await ringSeekTo(target);
+}
+
+async function ringSeekTo(target) {
+  if (ringDevice === 'pc') {
+    const ra = document.getElementById('ring-audio');
+    if (ra && isFinite(ra.duration)) ra.currentTime = Math.max(0, Math.min(ra.duration, target));
+    return;
+  }
+  try {
+    ringPlayer = await api('/api/assistant/ring/seek', {position: target});
+    ringSetTime(ringPlayer.position, ringPlayer.duration);
+  } catch (e) {}
+}
+
+function ringSeekPreview(v) {
+  const ra = document.getElementById('ring-audio');
+  const dur = ringDevice === 'pc'
+    ? (ra && isFinite(ra.duration) ? ra.duration : 0)
+    : Number(ringPlayer.duration || 0);
+  const t = document.getElementById('ring-time');
+  if (t && dur > 0) t.textContent = ringTime(dur * v / 1000) + ' / ' + ringTime(dur);
+}
+
+async function ringSeekCommit(v) {
+  const ra = document.getElementById('ring-audio');
+  const dur = ringDevice === 'pc'
+    ? (ra && isFinite(ra.duration) ? ra.duration : 0)
+    : Number(ringPlayer.duration || 0);
+  if (dur > 0) await ringSeekTo(dur * v / 1000);
+}
+
+async function ringRefresh() {
+  if (ringDevice !== 'esp') return;
+  try {
+    ringPlayer = await api('/api/assistant/ring/player', null, 'GET');
+    if (ringDevice === 'esp') ringSetTime(ringPlayer.position, ringPlayer.duration);
+  } catch (e) {}
+}
+
+(function ringInitPc() {
+  const ra = document.getElementById('ring-audio');
+  if (!ra) return;
+  ['loadedmetadata', 'timeupdate', 'ended', 'play', 'pause'].forEach(ev =>
+    ra.addEventListener(ev, ringPcSync));
+})();
+
 function asrRender(st) {
   const log = document.getElementById('asr-log');
   const st1 = document.getElementById('asr-status');
@@ -1216,6 +1420,7 @@ function asrRender(st) {
   if (msel) msel.disabled = (st.asr_backend === 'ops');
   const minfo = document.getElementById('asr-model-info');
   if (minfo && st.asr_backend === 'ops') minfo.textContent = 'ops: Vosk small';
+  ringRender(st);
   if (!log) return;
 
   const llmBox = document.getElementById('asr-llm');
@@ -1659,11 +1864,13 @@ async function asrLoadModels() {
 asrLoadModels();
 asrLoadPrompts();
 windowSettingsRefresh();
+api('/api/assistant/ring/reset', {}).catch(() => {});
 windowAutoStart();
 voiceTestRefresh();
 setInterval(voiceTestRefresh, 2000);
 hostVolRefresh();
 setInterval(hostVolRefresh, 2000);
+setInterval(ringRefresh, 500);
 plRefresh();
 setInterval(plRefresh, 500);
 const _promptSel = document.getElementById('asr-prompt');

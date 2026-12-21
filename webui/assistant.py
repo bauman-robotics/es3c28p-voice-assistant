@@ -190,6 +190,13 @@ class Assistant:
         self._dc_y1 = 0.0
         self._wav = None                 # запись того, что идёт в Vosk
         self.record_path = ""
+        # Циклический буфер последних N секунд ровно того PCM, который
+        # уходит в распознаватель (16 кГц mono s16). Для отладки ASR.
+        self.record_ring_sec = 120.0
+        self._ring = bytearray()
+        self._ring_lock = threading.Lock()
+        self._ring_started_at = 0.0
+        self._ring_written = 0
         self.paused = False              # пауза: поток идёт, в Vosk не отдаём
         self._prestarted = False         # поток включён до загрузки модели
         self._ready_logged = False       # отметка «готов» в лог (один раз)
@@ -317,6 +324,7 @@ class Assistant:
             "llm_tts_ended_at": self.llm_tts_ended_at,
             "llm_finished_at": self.llm_finished_at,
             "ops_asr_url": self.remote_url,
+            **self.ring_state(),
         }
 
     # ------------------------------------------------------------------
@@ -436,6 +444,7 @@ class Assistant:
         self.blocks = 0
         self.rearms = 0
         self.dropped = 0
+        self._ring_clear()
 
         self.loading = True
         self._ready_logged = False
@@ -607,6 +616,54 @@ class Assistant:
             return
         self._wav.writeframes(pcm16.tobytes())
 
+    # ------------------------------------------------------------------ #
+    # Отладочный циклический буфер: последние N секунд того, что уходит
+    # в ASR (16 кГц mono s16le). Не путать с record_path (полная запись).
+    # ------------------------------------------------------------------ #
+    def _ring_clear(self) -> None:
+        with self._ring_lock:
+            self._ring.clear()
+            self._ring_written = 0
+            self._ring_started_at = time.time()
+
+    def _ring_write(self, pcm) -> None:
+        if self.record_ring_sec <= 0:
+            return
+        data = pcm.tobytes() if hasattr(pcm, "tobytes") else bytes(pcm)
+        if not data:
+            return
+        max_bytes = max(2, int(self.record_ring_sec * VOSK_RATE * 2))
+        with self._ring_lock:
+            self._ring.extend(data)
+            self._ring_written += len(data)
+            if len(self._ring) > max_bytes:
+                del self._ring[:len(self._ring) - max_bytes]
+
+    def ring_state(self) -> dict:
+        with self._ring_lock:
+            n = len(self._ring)
+            total = self._ring_written
+            started = self._ring_started_at
+        return {
+            "ring_sec": round(float(self.record_ring_sec), 1),
+            "ring_duration": round(n / (VOSK_RATE * 2), 2),
+            "ring_total": round(total / (VOSK_RATE * 2), 2),
+            "ring_started_at": started,
+        }
+
+    def ring_wav(self) -> bytes:
+        with self._ring_lock:
+            pcm = bytes(self._ring)
+        import io
+        import wave
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(VOSK_RATE)
+            w.writeframes(pcm)
+        return buf.getvalue()
+
     async def _remote_open(self) -> None:
         if self._remote_sid:
             await self._remote_close()
@@ -706,6 +763,7 @@ class Assistant:
         if self.vosk_gain > 1:
             pcm16 = np.clip(pcm16.astype(np.int32) * self.vosk_gain,
                             -32768, 32767).astype(np.int16)
+        self._ring_write(pcm16)
         self._write_wav(pcm16)
         try:
             with self._lock:          # C-библиотека не любит параллельных вызовов
@@ -1009,6 +1067,7 @@ class Assistant:
                                 if self._remote_reset:
                                     await self._remote_open()
                                     self._remote_reset = False
+                                self._ring_write(x16)
                                 final, part = await self._remote_feed(x16.tobytes())
                                 if final:
                                     self._add_phrase(final)

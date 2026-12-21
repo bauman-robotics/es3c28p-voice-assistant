@@ -116,28 +116,30 @@ def _norm_voice(text: str) -> str:
 
 
 def match_relay_command(text: str):
-    """«реле один старт» → RELAY:1:1; «реле один стоп» → RELAY:1:0.
+    """«реле старт один» → RELAY:1:1; «реле стоп один» → RELAY:1:0.
 
-    Возвращает None для всех фраз, не являющихся командой реле. Команды
-    разбираются до LLM и до общих голосовых команд платы.
+    Поддерживается и прежний порядок («реле один старт»). Команда проверяется
+    до LLM и до общих голосовых команд платы.
     """
     s = _norm_voice(text)
     num = r"(один|первый|первое|1|два|второй|второе|2|три|третий|третье|3|четыре|четвертый|четвертое|4)"
+    allnum = r"(все|всех)"
     act = r"(старт|запусти|включи|включить|вкл|замкни|стоп|останови|выключи|выключить|выкл|разомкни)"
+    # (шаблон, True если сначала действие, потом номер)
     patterns = [
-        rf"^(?:{_RELAY_NOUN})(?: номер)? {num} {act}$",
-        rf"^(первое|первый|второй|второе|третий|третье|четвертый|четвертое) (?:{_RELAY_NOUN}) {act}$",
-        rf"^(все|всех) (?:реле|каналы|контакты) {act}$",
-        rf"^(?:{_RELAY_NOUN}) (все|всех) {act}$",
-        rf"^{act} (?:{_RELAY_NOUN})(?: номер)? {num}$",
+        (rf"^(?:{_RELAY_NOUN})(?: номер)? {num} {act}$", False),
+        (rf"^(первое|первый|второй|второе|третий|третье|четвертый|четвертое) (?:{_RELAY_NOUN}) {act}$", False),
+        (rf"^{allnum} (?:реле|каналы|контакты) {act}$", False),
+        (rf"^(?:{_RELAY_NOUN}) {allnum} {act}$", False),
+        (rf"^{act} (?:{_RELAY_NOUN})(?: номер)? {num}$", True),
+        (rf"^(?:{_RELAY_NOUN}) {act}(?: номер)? {num}$", True),
+        (rf"^(?:{_RELAY_NOUN}) {act} {allnum}$", True),
     ]
-    for pat in patterns:
+    for pat, act_first in patterns:
         m = re.match(pat, s)
-        if not m:
+        if not m or len(m.groups()) != 2:
             continue
-        if len(m.groups()) != 2:
-            continue
-        if pat is patterns[4]:
+        if act_first:
             a, n = m.groups()
         else:
             n, a = m.groups()

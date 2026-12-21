@@ -72,6 +72,8 @@ AUDIO_EXT = {".wav", ".mp3", ".ogg", ".opus", ".flac", ".m4a", ".aac"}
 MAX_AUDIO_BYTES = 2 * 1024 * 1024 * 1024
 SPEAKER_CFG = PROJ / "data" / "speaker_settings.json"
 SPEAKER_DEFAULTS = PROJ / "data" / "speaker_settings.default.json"
+WINDOW_CFG = PROJ / "data" / "window_settings.json"
+WINDOW_DEFAULTS = PROJ / "data" / "window_settings.default.json"
 SPEAKER_ENGINES = ("piper", "yandex", "silero")
 TTS_DIR = PROJ / "data" / "tts"
 TTS_VOICES = {"piper": "irina", "yandex": "alena", "silero": "xenia"}
@@ -1847,6 +1849,26 @@ class AsstGainBody(BaseModel):
     gain: int
 
 
+def _window_settings() -> dict:
+    """Настройки окна: default-файл, поверх — сохранённый пользователем."""
+    out = {"auto_assistant_on_open": True}
+    for path in (WINDOW_DEFAULTS, WINDOW_CFG):
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and "auto_assistant_on_open" in d:
+                out["auto_assistant_on_open"] = bool(d["auto_assistant_on_open"])
+        except Exception:                              # noqa: BLE001
+            continue
+    return out
+
+
+def _window_settings_save(cfg: dict) -> None:
+    WINDOW_CFG.parent.mkdir(parents=True, exist_ok=True)
+    WINDOW_CFG.write_text(json.dumps(
+        {"auto_assistant_on_open": bool(cfg.get("auto_assistant_on_open", True))},
+        ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def _asr_load() -> dict:
     """Прочитать сохранённые настройки ассистента (усиление и т.п.)."""
     try:
@@ -1867,6 +1889,70 @@ def _asr_save(a) -> None:
         }, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception:                                  # noqa: BLE001
         pass
+
+
+async def _find_esp_board() -> str | None:
+    """Найти именно ESP32 в /api/boards супервизора."""
+    try:
+        b = await sup("GET", "/api/boards", timeout=12)
+    except Exception:                                  # noqa: BLE001
+        return None
+    for p in b.get("ports", []):
+        if p.get("board") == "esp32" and p.get("device"):
+            return str(p["device"])
+    return None
+
+
+async def _auto_start_assistant() -> dict:
+    """Автозапуск ассистента+LLM при открытии окна (если разрешён флагом)."""
+    cfg = _window_settings()
+    if not cfg.get("auto_assistant_on_open", True):
+        return {"ok": True, "started": False, "detail": "флаг автозапуска выключен"}
+    dev = await _find_esp_board()
+    if not dev:
+        return {"ok": True, "started": False, "detail": "ESP32 не найдена"}
+    global _port_override, _port_disabled
+    _port_override = dev
+    _port_disabled = False
+    a = await _get_assistant()
+    if a.running:
+        if not a.llm_mode:
+            a.llm_mode = True
+            _asr_save(a)
+        return {"ok": True, "started": False, "already": True, "device": dev,
+                **a.state()}
+    a.llm_mode = True
+    r = await a.start(gain=a.gain, cmds=a.cmds_on, screen=2,
+                      clipboard=a.clipboard,
+                      phrases=a.phrases_grammar or None,
+                      model=a.model_name, asr_backend=a.asr_backend,
+                      llm_mode=True, tts_engine=a.tts_engine)
+    if r.get("ok"):
+        _asr_save(a)
+    return {"ok": bool(r.get("ok")), "started": bool(r.get("ok")),
+            "already": False, "device": dev,
+            "detail": r.get("detail", ""), **a.state()}
+
+
+class WindowSettingsBody(BaseModel):
+    auto_assistant_on_open: bool = True
+
+
+@app.get("/api/window/settings")
+async def api_window_settings() -> dict:
+    return {"ok": True, **_window_settings(), "path": str(WINDOW_CFG),
+            "default_path": str(WINDOW_DEFAULTS)}
+
+
+@app.post("/api/window/settings")
+async def api_window_settings_save(body: WindowSettingsBody) -> dict:
+    _window_settings_save({"auto_assistant_on_open": body.auto_assistant_on_open})
+    return {"ok": True, **_window_settings(), "path": str(WINDOW_CFG)}
+
+
+@app.post("/api/window/auto-start")
+async def api_window_auto_start() -> dict:
+    return await _auto_start_assistant()
 
 
 @app.post("/api/assistant/gain")

@@ -63,3 +63,5 @@ data/audio/
 data/stm32_mic/
 
 data/audio_progress.json
+
+data/window_settings.json

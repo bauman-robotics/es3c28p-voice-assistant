@@ -613,6 +613,12 @@
             </label>
             <span class="muted">вопросы теста идут через звуковую карту</span>
           </div>
+          <div class="row" style="margin-top:8px; align-items:center">
+            <label class="muted"><input type="checkbox" id="win-auto-assistant">
+              включать ассистента и LLM при открытии окна</label>
+            <button class="ghost small" onclick="windowSettingsSave()">Сохранить</button>
+            <span class="muted" id="win-settings-state"></span>
+          </div>
         </div>
 
         <div class="card" style="min-width:0">
@@ -1431,6 +1437,43 @@ function asrSaveSettings() {
   api('/api/assistant/settings', {gain, cmds, screen, clipboard: clip, model,
                                    llm_mode: llm, tts_engine: tts}).catch(() => {});
 }
+async function windowSettingsRefresh() {
+  try {
+    const r = await api('/api/window/settings', null, 'GET');
+    const cb = document.getElementById('win-auto-assistant');
+    const st = document.getElementById('win-settings-state');
+    if (r.ok && cb) cb.checked = !!r.auto_assistant_on_open;
+    if (st) st.textContent = r.ok
+      ? (r.auto_assistant_on_open ? 'включено' : 'выключено') : 'ошибка';
+  } catch (e) {}
+}
+
+async function windowAutoStart() {
+  const st = document.getElementById('win-settings-state');
+  try {
+    const r = await api('/api/window/auto-start', {});
+    if (st) {
+      if (r.started) st.textContent = 'ассистент и LLM включены';
+      else if (r.already) st.textContent = 'ассистент уже работает';
+      else if (r.detail) st.textContent = r.detail;
+    }
+  } catch (e) {}
+}
+
+async function windowSettingsSave() {
+  const cb = document.getElementById('win-auto-assistant');
+  const st = document.getElementById('win-settings-state');
+  const value = !!(cb && cb.checked);
+  try {
+    const r = await api('/api/window/settings', {auto_assistant_on_open: value});
+    if (!r.ok) { if (st) st.textContent = 'ошибка: ' + (r.detail || '?'); return; }
+    if (st) st.textContent = value ? 'сохранено: включено' : 'сохранено: выключено';
+    if (value) await windowAutoStart();
+  } catch (e) {
+    if (st) st.textContent = 'ошибка связи';
+  }
+}
+
 /* Роли system prompt — из data/prompts/voice_assistant.yaml */
 async function asrLoadPrompts() {
   const sel = document.getElementById('asr-prompt');
@@ -1576,6 +1619,8 @@ async function asrLoadModels() {
 }
 asrLoadModels();
 asrLoadPrompts();
+windowSettingsRefresh();
+windowAutoStart();
 voiceTestRefresh();
 setInterval(voiceTestRefresh, 2000);
 hostVolRefresh();

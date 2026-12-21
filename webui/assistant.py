@@ -309,6 +309,45 @@ def looks_like_relay_command(text: str) -> bool:
                 re.search(r"\b(?:старт|стоп|включ|выключ|вкл|выкл|замкни|разомкни|запусти)\b", s))
 
 
+COMMAND_MODE_TIMEOUT = 2.5
+_COMMAND_KEYWORD_RE = re.compile(r"\bкоманд(?:а|ы|е|у|ой)?\b")
+
+
+def is_command_keyword(text: str) -> bool:
+    """Ключевое слово перехода в поток команд."""
+    return bool(_COMMAND_KEYWORD_RE.search(_norm_voice(text)))
+
+
+def command_grammar_phrases() -> list[str]:
+    """Ограниченный словарь для второго (командного) потока Vosk."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(x: str) -> None:
+
+        x = x.strip()
+        if x and x not in seen:
+            seen.add(x)
+            out.append(x)
+
+    for ch in ("один", "два", "три", "четыре"):
+        for act in ("старт", "стоп"):
+            add(f"реле {ch} {act}")
+        add(f"реле {ch}")
+        add(f"включи реле {ch}")
+        add(f"выключи реле {ch}")
+        add(f"включи {ch}")
+        add(f"выключи {ch}")
+    for x in ("реле все старт", "реле все стоп", "реле все",
+              "включи все реле", "выключи все реле"):
+        add(x)
+    for words, _cmd in VOICE_CMDS:
+        for w in words:
+            add(w)
+    add("команда")
+    return out
+
+
 class Assistant:
     """Состояние и задача распознавания. Один экземпляр на процесс."""
 
@@ -353,6 +392,15 @@ class Assistant:
         self._audio_q: "queue.Queue" = queue.Queue(maxsize=50)
         self._worker = None
         self._shutdown = threading.Event()
+        # Второй, командный поток: локальный Vosk с грамматикой команд.
+        # Он работает параллельно основному (локальному или ops); активный
+        # выбирает, чьи результаты применяются.
+        self._cmd_q: "queue.Queue" = queue.Queue(maxsize=50)
+        self._cmd_worker = None
+        self._cmd_shutdown = threading.Event()
+        self._cmd_rec = None
+        self._cmd_lock = threading.Lock()
+        self._phrase_lock = threading.Lock()
         # Прогрев не нужен: поток включается ДО загрузки модели и успевает
         # устояться, пока она грузится (проверено: прогрев съедал первые числа).
         self._warmup_blocks = 0
@@ -376,6 +424,13 @@ class Assistant:
         self.partial = ""
         self.phrases = []               # [{"text":..., "t":..., "cmd":...}]
         self.level = 0                  # rms последнего блока
+        self.cmd_partial = ""
+        self.cmd_level = 0
+        self.cmd_blocks = 0
+        self.cmd_dropped = 0
+        self.cmd_last_text = ""
+        self.active_stream = "main"     # main | command
+        self._cmd_last_activity = 0.0
         self.seconds = 0.0              # сколько звука обработано
         self.blocks = 0
         self.rearms = 0
@@ -426,11 +481,32 @@ class Assistant:
             "partial": self.partial,
             "phrases": self.phrases[-40:],
             "level": int(self.level),
+            "cmd_partial": self.cmd_partial,
+            "cmd_level": int(self.cmd_level),
+            "cmd_blocks": self.cmd_blocks,
+            "cmd_dropped": self.cmd_dropped,
+            "cmd_last_text": self.cmd_last_text,
+            "active_stream": self.active_stream,
+            "command_mode": self.active_stream == "command",
+            "command_mode_timeout": COMMAND_MODE_TIMEOUT,
+            "streams": {
+                "main": {
+                    "label": "Основной", "active": self.active_stream == "main",
+                    "level": int(self.level), "blocks": self.blocks,
+                    "partial": self.partial, "source": self.asr_backend,
+                },
+                "command": {
+                    "label": "Команды", "active": self.active_stream == "command",
+                    "level": int(self.cmd_level), "blocks": self.cmd_blocks,
+                    "partial": self.cmd_partial, "last": self.cmd_last_text,
+                },
+            },
             "seconds": round(self.seconds, 2),
             "blocks": self.blocks,
             "rearms": self.rearms,
             "paused": self.paused,
             "worker": bool(self._worker is not None and self._worker.is_alive()),
+            "cmd_worker": bool(self._cmd_worker is not None and self._cmd_worker.is_alive()),
             # «готов» = модель загружена и с платы уже идут блоки: только с
             # этого момента распознавание реально слышит (а не «загрузилось»)
             "ready": bool(self.running and not self.loading
@@ -501,20 +577,35 @@ class Assistant:
         нужен чистый старт, иначе теряются первые слова (проверено)."""
         self.paused = False
         self._warmup_left = self._warmup_blocks
+        self.active_stream = "main"
+        self.cmd_partial = ""
         if self.asr_backend == "ops":
             self._remote_reset = True
-            return {"ok": True, "paused": False}
-        # новый распознаватель: старый контекст (обрывки фраз) не мешает
+        else:
+            # новый распознаватель: старый контекст (обрывки фраз) не мешает
+            try:
+                import vosk
+                if self._model is not None:
+                    if self._rec is not None:
+                        self._retired.append(self._rec)
+                    self._rec = vosk.KaldiRecognizer(self._model, VOSK_RATE)
+                    self._rec.SetWords(True)      # как в BPI: тайминги слов
+                    self._start_worker()          # выделенный поток (как в BPI)
+            except Exception:                               # noqa: BLE001
+                pass
+        # Командный recognizer тоже начинаем с чистого контекста.
         try:
             import vosk
             if self._model is not None:
-                if self._rec is not None:
-                    self._retired.append(self._rec)
-                self._rec = vosk.KaldiRecognizer(self._model, VOSK_RATE)
-                self._rec.SetWords(True)      # как в BPI: тайминги слов
-                self._start_worker()          # выделенный поток (как в BPI)
+                if self._cmd_rec is not None:
+                    self._retired.append(self._cmd_rec)
+                self._cmd_rec = vosk.KaldiRecognizer(
+                    self._model, VOSK_RATE,
+                    json.dumps(command_grammar_phrases(), ensure_ascii=False))
+                self._cmd_rec.SetWords(True)
         except Exception:                                   # noqa: BLE001
             pass
+        self._cmd_last_activity = time.time()
         return {"ok": True, "paused": False}
 
     async def start(self, gain=None, cmds=None, screen=None,
@@ -577,6 +668,13 @@ class Assistant:
         self.partial = ""
         self.phrases = []
         self.level = 0
+        self.cmd_partial = ""
+        self.cmd_level = 0
+        self.cmd_blocks = 0
+        self.cmd_dropped = 0
+        self.cmd_last_text = ""
+        self.active_stream = "main"
+        self._cmd_last_activity = time.time()
         self.seconds = 0.0
         self.blocks = 0
         self.rearms = 0
@@ -646,6 +744,25 @@ class Assistant:
                 return {"ok": False, "detail": self.error}
             self.loading = False
 
+        # Второй поток всегда локальный: даже при основном ops он даёт
+        # ограниченную грамматику команд на этой машине.
+        try:
+            self.loading = True
+            await asyncio.to_thread(self._load_model)
+            import vosk
+            if self._cmd_rec is not None:
+                self._retired.append(self._cmd_rec)
+            self._cmd_rec = vosk.KaldiRecognizer(
+                self._model, VOSK_RATE,
+                json.dumps(command_grammar_phrases(), ensure_ascii=False))
+            self._cmd_rec.SetWords(True)
+            self._start_cmd_worker()
+            self.loading = False
+        except Exception as e:                       # noqa: BLE001
+            self.loading = False
+            self.error = f"командная модель не загрузилась: {e}"
+            return {"ok": False, "detail": self.error}
+
         # Что показать на экране платы:
         #   1 — визуализацию (красиво, но отрисовка отнимает поток:
         #       при 25 кадрах/с он падает до 6 половин/с из 261);
@@ -696,6 +813,9 @@ class Assistant:
             self._llm_task = None
         self._llm_queue = None
         self._stop_worker()
+        self._stop_cmd_worker()
+        self.active_stream = "main"
+        self.cmd_partial = ""
         if self.asr_backend == "ops":
             try:
                 await self._remote_close()
@@ -922,6 +1042,90 @@ class Assistant:
                 pass
             self._remote_client = None
 
+    def _activate_command_mode(self) -> None:
+        self.active_stream = "command"
+        self._cmd_last_activity = time.time()
+        self.cmd_partial = ""
+
+    def _activate_main_mode(self) -> None:
+        self.active_stream = "main"
+        self.cmd_partial = ""
+
+    def _cmd_worker_loop(self) -> None:
+        """Второй поток Vosk: ограниченная грамматика команд."""
+        while not self._cmd_shutdown.is_set():
+            try:
+                block = self._cmd_q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if block is None:
+                break
+            try:
+                self._cmd_feed(block)
+            except Exception:                          # noqa: BLE001
+                continue
+
+    def _start_cmd_worker(self) -> None:
+        if self._cmd_worker is not None and self._cmd_worker.is_alive():
+            return
+        self._cmd_shutdown.clear()
+        self._cmd_worker = threading.Thread(target=self._cmd_worker_loop,
+                                            name="VoskCmdWorker", daemon=True)
+        self._cmd_worker.start()
+
+    def _stop_cmd_worker(self) -> None:
+        self._cmd_shutdown.set()
+        try:
+            while True:
+                self._cmd_q.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            self._cmd_q.put_nowait(None)
+        except queue.Full:
+            pass
+        w = self._cmd_worker
+        self._cmd_worker = None
+        if w is not None and w.is_alive():
+            w.join(timeout=1.0)
+
+    def _cmd_feed(self, pcm16: np.ndarray) -> None:
+        """Подать блок в командный recognizer и обновить его индикаторы."""
+        rec = self._cmd_rec
+        if rec is None or len(pcm16) == 0:
+            return
+        if self.vosk_gain > 1:
+            pcm16 = np.clip(pcm16.astype(np.int32) * self.vosk_gain,
+                            -32768, 32767).astype(np.int16)
+        self.cmd_level = int(np.sqrt(np.mean(pcm16.astype(np.float32) ** 2)))
+        self.cmd_blocks += 1
+        try:
+            with self._cmd_lock:
+                done = rec.AcceptWaveform(pcm16.tobytes())
+                if done:
+                    res = json.loads(rec.Result())
+                    part = ""
+                else:
+                    res = None
+                    part = json.loads(rec.PartialResult()).get("partial", "")
+        except Exception:                              # noqa: BLE001
+            return
+        if done:
+            text = ((res or {}).get("text") or "").strip()
+            self.cmd_partial = ""
+            if text:
+                self.cmd_last_text = text
+                self._cmd_last_activity = time.time()
+                # Командный поток не должен попадать в LLM: в нём только
+                # ограниченный словарь команд.
+                self._add_phrase(text, words=(res or {}).get("result"),
+                                 source="command")
+        else:
+            self.cmd_partial = part
+            # Таймер паузы обновляем только по завершённой команде/ключевому
+            # слову, а не по partial: иначе шум и «залипший» partial из
+            # грамматики не дают вернуться в основной режим.
+
     def _worker_loop(self) -> None:
         """Выделенный поток: берёт блоки из очереди и отдаёт их в Vosk."""
         while not self._shutdown.is_set():
@@ -1084,19 +1288,48 @@ class Assistant:
             raise
 
     def _add_phrase(self, text: str, words: list | None = None,
-                    start_hint: float | None = None) -> None:
+                    start_hint: float | None = None,
+                    source: str = "main") -> None:
+        with self._phrase_lock:
+            self._add_phrase_locked(text, words=words, start_hint=start_hint,
+                                    source=source)
+
+    def _add_phrase_locked(self, text: str, words: list | None = None,
+                           start_hint: float | None = None,
+                           source: str = "main") -> None:
+        # Два потока распознавания работают параллельно; применяем только
+        # результат выбранного активного потока.
+        if source == "main":
+            if self.active_stream == "command":
+                return
+            if is_command_keyword(text):
+                self._activate_command_mode()
+                self.partial = ""
+                return
+        else:  # source == "command"
+            if self.active_stream == "main":
+                # Командный поток тоже слышит ключевое слово и может
+                # переключить режим, даже если основной его не расслышал.
+                if is_command_keyword(text):
+                    self._activate_command_mode()
+                    self.cmd_partial = ""
+                return
+            if is_command_keyword(text):
+                self._cmd_last_activity = time.time()
+                self.cmd_partial = ""
+                return
         word, cmd = (None, None)
+        relay_cmds = match_relay_commands(text)
         # Реле — отдельный локальный слой. Строгая команда выполняется до LLM;
         # похожая, но некорректная фраза тоже не уходит в модель.
-        relay_cmds = match_relay_commands(text)
         if relay_cmds:
             word, cmd = "реле", ",".join(relay_cmds)
         elif looks_like_relay_command(text):
             word, cmd = "реле", "RELAY:invalid"
-        elif self.cmds_on or self.llm_mode:
+        elif self.cmds_on or self.llm_mode or source == "command":
             # В LLM-режиме одинокое «стоп» не должно уводить плату в меню:
             # это свободная речь/обрывок «реле стоп». Явное меню — «меню».
-            if self.llm_mode and re.fullmatch(
+            if self.llm_mode and source == "main" and re.fullmatch(
                     r"\s*(?:стоп|остановись|выход)\s*", text.lower()):
                 word, cmd = None, None
             else:
@@ -1149,7 +1382,10 @@ class Assistant:
             if vc:
                 self.voice_cmds.append({"text": text, "cmd": vc,
                                         "t": time.strftime("%H:%M:%S")})
-        self.partial = ""
+        if source == "main":
+            self.partial = ""
+        else:
+            self.cmd_partial = ""
         # _feed вызывается в отдельном потоке: здесь только складываем в
         # очередь, отправляет цикл _run (иначе «no running event loop»).
         if self.screen == 2:
@@ -1159,8 +1395,8 @@ class Assistant:
                 self._outbox.extend(relay_cmds)
             else:
                 self._outbox.append(cmd)
-        elif self.llm_mode and text and self._llm_queue is not None \
-                and self._loop is not None:
+        elif source == "main" and self.llm_mode and text \
+                and self._llm_queue is not None and self._loop is not None:
             # _add_phrase может вызываться из потока Vosk — будим event loop.
             try:
                 self._loop.call_soon_threadsafe(self._enqueue_llm, text)
@@ -1229,6 +1465,9 @@ class Assistant:
                 self._start_worker()      # выделенный поток распознавания
 
             while self.running:
+                if (self.active_stream == "command" and
+                        time.time() - self._cmd_last_activity > COMMAND_MODE_TIMEOUT):
+                    self._activate_main_mode()
                 r = await self._sup("POST", "/api/uart/pull",
                                     {"port": self._port, "baud": self._baud,
                                      "from": mark}, timeout=20)
@@ -1320,6 +1559,13 @@ class Assistant:
                         self._warmup_left -= 1
                         self.dropped += 1
                     else:
+                        # Второй поток получает те же блоки, но со своей
+                        # ограниченной грамматикой; активный выбирает, чьи
+                        # результаты применяются.
+                        try:
+                            self._cmd_q.put_nowait(x16)
+                        except queue.Full:
+                            self.cmd_dropped += 1
                         if self.asr_backend == "ops":
                             try:
                                 if self._remote_reset:
@@ -1377,6 +1623,8 @@ class Assistant:
             self.error = f"поток прервался: {e}"
         finally:
             self.running = False
+            self.active_stream = "main"
+            self._stop_cmd_worker()
             # _run мог выйти сам по [ASR] off; LLM-задача при этом осталась бы
             # ждать старую очередь и новый start её переиспользовал. Гасим.
             if self._llm_task is not None and not self._llm_task.done():

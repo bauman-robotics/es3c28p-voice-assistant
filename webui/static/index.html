@@ -111,6 +111,22 @@
     .asr-right{position:static}
     .llm-answer{height:clamp(300px,45vh,520px)}
   }
+  /* Два потока распознавания: основной и командный. */
+  .stream-row{display:grid;grid-template-columns:12px 105px minmax(0,1fr) auto;
+              gap:8px;align-items:center;padding:8px 9px;border:1px solid var(--line2);
+              border-radius:4px;background:#12110f}
+  .stream-row + .stream-row{margin-top:7px}
+  .stream-row.active{border-color:var(--green);background:var(--green-l)}
+  .stream-dot{width:9px;height:9px;border-radius:50%;background:#555}
+  .stream-row.active .stream-dot{background:var(--green);box-shadow:0 0 9px var(--green)}
+  .stream-name{font-size:13px;font-weight:600}
+  .stream-info{font-size:11px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .stream-badge{font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--dim)}
+  .stream-row.active .stream-badge{color:var(--green)}
+  .stream-bar{grid-column:1 / -1;height:5px;background:#191816;border-radius:3px;overflow:hidden}
+  .stream-bar > div{height:100%;width:0;background:var(--green);transition:width .15s}
+  .stream-text{grid-column:1 / -1;font:12px ui-monospace,monospace;color:#9fe0a8;
+               min-height:1.2em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .hidden{display:none}
   #prev{max-height:300px;object-fit:contain}
   .md h1,.md h2,.md h3{color:var(--fg);margin:1.1em 0 .5em;line-height:1.25}
@@ -579,6 +595,30 @@
           <div class="muted" id="asr-info" style="margin-top:6px;white-space:normal;
                overflow-wrap:anywhere;line-height:1.45;min-height:2.9em"></div>
           <div class="muted" id="echo-status" style="margin-top:4px"></div>
+        </div>
+
+        <div class="card" style="min-width:0">
+          <h2>Потоки распознавания</h2>
+          <p class="muted" style="margin:0 0 8px">Оба потока работают параллельно.
+            После слова <b>«команда»</b> активным становится поток с ограниченным
+            словарём команд; после паузы ~2.5 с возвращается основной.</p>
+          <div class="stream-row" id="stream-main">
+            <span class="stream-dot"></span>
+            <span class="stream-name">Основной</span>
+            <span class="stream-info" id="stream-main-info">—</span>
+            <span class="stream-badge" id="stream-main-badge">—</span>
+            <div class="stream-bar"><div id="stream-main-bar"></div></div>
+            <div class="stream-text" id="stream-main-text">—</div>
+          </div>
+          <div class="stream-row" id="stream-command">
+            <span class="stream-dot"></span>
+            <span class="stream-name">Команды</span>
+            <span class="stream-info" id="stream-command-info">—</span>
+            <span class="stream-badge" id="stream-command-badge">—</span>
+            <div class="stream-bar"><div id="stream-command-bar"></div></div>
+            <div class="stream-text" id="stream-command-text">—</div>
+          </div>
+          <div class="muted" id="stream-mode" style="margin-top:8px">Активен: —</div>
         </div>
 
         <div class="card" style="min-width:0">
@@ -1468,6 +1508,50 @@ async function ringRefresh() {
     ra.addEventListener(ev, ringPcSync));
 })();
 
+function streamRender(st) {
+  const streams = st.streams || {};
+  const active = st.active_stream || (st.command_mode ? 'command' : 'main');
+  const defs = [
+    {key: 'main', id: 'stream-main', fallback: {
+      level: st.level, blocks: st.blocks, partial: st.partial}},
+    {key: 'command', id: 'stream-command', fallback: {
+      level: st.cmd_level, blocks: st.cmd_blocks, partial: st.cmd_partial,
+      last: st.cmd_last_text}},
+  ];
+  for (const d of defs) {
+    const row = document.getElementById(d.id);
+    if (!row) continue;
+    const x = streams[d.key] || d.fallback || {};
+    const isActive = active === d.key;
+    row.classList.toggle('active', isActive);
+    const badge = document.getElementById(d.id + '-badge');
+    if (badge) badge.textContent = isActive ? 'выбран' : 'ожидает';
+    const info = document.getElementById(d.id + '-info');
+    if (info) {
+      const src = x.source ? (' · ' + x.source) : '';
+      info.textContent = 'блоков ' + Number(x.blocks || 0) + src;
+    }
+    const bar = document.getElementById(d.id + '-bar');
+    if (bar) {
+      const lvl = Number(x.level || 0);
+      bar.style.width = (lvl > 0 ? Math.min(100, 2 + lvl / 8) : 0) + '%';
+    }
+    const txt = document.getElementById(d.id + '-text');
+    if (txt) {
+      const p = String(x.partial || '');
+      const last = String(x.last || '');
+      txt.textContent = p ? ('… ' + p) : (last || '—');
+      txt.style.color = isActive ? '#9fe0a8' : '#4a6b4f';
+    }
+  }
+  const mode = document.getElementById('stream-mode');
+  if (mode) {
+    mode.textContent = active === 'command'
+      ? 'Активен: КОМАНДЫ (ограниченный словарь)'
+      : 'Активен: ОСНОВНОЙ (свободная речь)';
+  }
+}
+
 function asrRender(st) {
   const log = document.getElementById('asr-log');
   const st1 = document.getElementById('asr-status');
@@ -1479,6 +1563,7 @@ function asrRender(st) {
   const minfo = document.getElementById('asr-model-info');
   if (minfo && st.asr_backend === 'ops') minfo.textContent = 'ops: Vosk small';
   ringRender(st);
+  streamRender(st);
   if (!log) return;
 
   const llmBox = document.getElementById('asr-llm');

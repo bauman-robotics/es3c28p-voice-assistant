@@ -164,3 +164,7 @@ curl -s -X POST http://127.0.0.1:8095/api/restart
 Пользовательские значения пишутся в `data/window_settings.json`;
 доступные id фраз: `hello`, `ready`, `listening`, `thanks`, `error`,
 `ok_thanks_please`.
+
+## Потоки распознавания
+
+Основной и командный (по слову «команда») потоки: см. [docs/08_two_stream_command_mode.md](docs/08_two_stream_command_mode.md).

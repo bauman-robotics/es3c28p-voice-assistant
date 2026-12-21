@@ -309,7 +309,7 @@ def looks_like_relay_command(text: str) -> bool:
                 re.search(r"\b(?:старт|стоп|включ|выключ|вкл|выкл|замкни|разомкни|запусти)\b", s))
 
 
-COMMAND_MODE_TIMEOUT = 2.5
+COMMAND_MODE_TIMEOUT = 5.0
 _COMMAND_KEYWORD_RE = re.compile(r"\bкоманд(?:а|ы|е|у|ой)?\b")
 
 
@@ -431,6 +431,7 @@ class Assistant:
         self.cmd_last_text = ""
         self.active_stream = "main"     # main | command
         self._cmd_last_activity = 0.0
+        self._cmd_mode_deadline = 0.0
         self.seconds = 0.0              # сколько звука обработано
         self.blocks = 0
         self.rearms = 0
@@ -489,6 +490,9 @@ class Assistant:
             "active_stream": self.active_stream,
             "command_mode": self.active_stream == "command",
             "command_mode_timeout": COMMAND_MODE_TIMEOUT,
+            "command_mode_remaining": round(max(
+                0.0, self._cmd_mode_deadline - time.time()), 1)
+                if self.active_stream == "command" else 0.0,
             "streams": {
                 "main": {
                     "label": "Основной", "active": self.active_stream == "main",
@@ -606,6 +610,7 @@ class Assistant:
         except Exception:                                   # noqa: BLE001
             pass
         self._cmd_last_activity = time.time()
+        self._cmd_mode_deadline = 0.0
         return {"ok": True, "paused": False}
 
     async def start(self, gain=None, cmds=None, screen=None,
@@ -675,6 +680,7 @@ class Assistant:
         self.cmd_last_text = ""
         self.active_stream = "main"
         self._cmd_last_activity = time.time()
+        self._cmd_mode_deadline = 0.0
         self.seconds = 0.0
         self.blocks = 0
         self.rearms = 0
@@ -1046,6 +1052,7 @@ class Assistant:
         was = self.active_stream
         self.active_stream = "command"
         self._cmd_last_activity = time.time()
+        self._cmd_mode_deadline = time.time() + COMMAND_MODE_TIMEOUT
         self.cmd_partial = ""
         if was != "command":
             # Видимая метка на экране самих плат (шрифт экрана ассистента).
@@ -1054,6 +1061,7 @@ class Assistant:
     def _activate_main_mode(self) -> None:
         was = self.active_stream
         self.active_stream = "main"
+        self._cmd_mode_deadline = 0.0
         self.cmd_partial = ""
         if was == "command":
             # Возврат в обычный режим — визуальный разделитель на дисплее.
@@ -1324,6 +1332,7 @@ class Assistant:
                 return
             if is_command_keyword(text):
                 self._cmd_last_activity = time.time()
+                self._cmd_mode_deadline = time.time() + COMMAND_MODE_TIMEOUT
                 self.cmd_partial = ""
                 return
         word, cmd = (None, None)
@@ -1410,6 +1419,10 @@ class Assistant:
                 self._loop.call_soon_threadsafe(self._enqueue_llm, text)
             except RuntimeError:
                 pass
+        # Команда распознана/выполнена — сразу возвращаем основной поток
+        # и только ПОСЛЕ неё отправляем разделитель на дисплей.
+        if source == "command" and cmd:
+            self._activate_main_mode()
 
     async def _relay_action(self, marker: str) -> None:
         """Выполнить RELAY:<канал>:<0/1> через наш супервизор (не через LLM)."""
@@ -1474,7 +1487,7 @@ class Assistant:
 
             while self.running:
                 if (self.active_stream == "command" and
-                        time.time() - self._cmd_last_activity > COMMAND_MODE_TIMEOUT):
+                        time.time() > self._cmd_mode_deadline):
                     self._activate_main_mode()
                 r = await self._sup("POST", "/api/uart/pull",
                                     {"port": self._port, "baud": self._baud,

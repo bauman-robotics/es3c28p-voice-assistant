@@ -601,7 +601,7 @@
           <h2>Потоки распознавания</h2>
           <p class="muted" style="margin:0 0 8px">Оба потока работают параллельно.
             После слова <b>«команда»</b> активным становится поток с ограниченным
-            словарём команд; после паузы ~2.5 с возвращается основной.</p>
+            словарём команд; после паузы ~5 с возвращается основной.</p>
           <div class="stream-row" id="stream-main">
             <span class="stream-dot"></span>
             <span class="stream-name">Основной</span>
@@ -1546,8 +1546,10 @@ function streamRender(st) {
   }
   const mode = document.getElementById('stream-mode');
   if (mode) {
+    const rem = Number(st.command_mode_remaining || 0);
     mode.textContent = active === 'command'
-      ? 'Активен: КОМАНДЫ (ограниченный словарь)'
+      ? ('Активен: КОМАНДЫ (ограниченный словарь)' +
+         (rem > 0 ? ' · до возврата ' + rem.toFixed(1) + ' с' : ''))
       : 'Активен: ОСНОВНОЙ (свободная речь)';
   }
 }

@@ -1,14 +1,86 @@
 [
-  {"id": "hello", "label": "Приветствие", "file": "01_hello.wav",
-   "text": "Привет! Я голосовой терминал на ESP32-S3."},
-  {"id": "ready", "label": "Готово", "file": "02_ready.wav",
-   "text": "Система готова к работе."},
-  {"id": "listening", "label": "Слушаю", "file": "03_listening.wav",
-   "text": "Слушаю вас."},
-  {"id": "thanks", "label": "Спасибо", "file": "04_thanks.wav",
-   "text": "Спасибо! До встречи."},
-  {"id": "error", "label": "Ошибка", "file": "05_error.wav",
-   "text": "Внимание! Обнаружена ошибка."},
-  {"id": "ok_thanks_please", "label": "Хорошо, спасибо, пожалуйста", "file": "06_ok_thanks_please.wav",
-   "text": "Хорошо, спасибо, пожалуйста."}
+ {
+  "id": "hello",
+  "label": "Приветствие",
+  "file": "01_hello.wav",
+  "text": "Привет! Я голосовой терминал на ESP32-S3."
+ },
+ {
+  "id": "ready",
+  "label": "Готово",
+  "file": "02_ready.wav",
+  "text": "Система готова к работе."
+ },
+ {
+  "id": "listening",
+  "label": "Слушаю",
+  "file": "03_listening.wav",
+  "text": "Слушаю вас."
+ },
+ {
+  "id": "thanks",
+  "label": "Спасибо",
+  "file": "04_thanks.wav",
+  "text": "Спасибо! До встречи."
+ },
+ {
+  "id": "error",
+  "label": "Ошибка",
+  "file": "05_error.wav",
+  "text": "Внимание! Обнаружена ошибка."
+ },
+ {
+  "id": "ok_thanks_please",
+  "label": "Хорошо, спасибо, пожалуйста",
+  "file": "06_ok_thanks_please.wav",
+  "text": "Хорошо, спасибо, пожалуйста."
+ },
+ {
+  "id": "relay1_on",
+  "label": "Реле один включено",
+  "file": "07_relay1_on.wav",
+  "text": "Реле один включено."
+ },
+ {
+  "id": "relay1_off",
+  "label": "Реле один выключено",
+  "file": "08_relay1_off.wav",
+  "text": "Реле один выключено."
+ },
+ {
+  "id": "relay2_on",
+  "label": "Реле два включено",
+  "file": "09_relay2_on.wav",
+  "text": "Реле два включено."
+ },
+ {
+  "id": "relay2_off",
+  "label": "Реле два выключено",
+  "file": "10_relay2_off.wav",
+  "text": "Реле два выключено."
+ },
+ {
+  "id": "relay3_on",
+  "label": "Реле три включено",
+  "file": "11_relay3_on.wav",
+  "text": "Реле три включено."
+ },
+ {
+  "id": "relay3_off",
+  "label": "Реле три выключено",
+  "file": "12_relay3_off.wav",
+  "text": "Реле три выключено."
+ },
+ {
+  "id": "relay4_on",
+  "label": "Реле четыре включено",
+  "file": "13_relay4_on.wav",
+  "text": "Реле четыре включено."
+ },
+ {
+  "id": "relay4_off",
+  "label": "Реле четыре выключено",
+  "file": "14_relay4_off.wav",
+  "text": "Реле четыре выключено."
+ }
 ]

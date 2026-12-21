@@ -86,6 +86,13 @@ def resample(x: np.ndarray, src: int, dst: int) -> np.ndarray:
 def match_command(text: str):
     """Вернуть (слово, команда) или (None, None)."""
     low = text.lower()
+    # «1 стоп», «один старт» и всё, где есть слово «реле», — не команда
+    # меню платы. Это либо реле (до этого слоя), либо свободная речь в LLM.
+    if re.search(r"\bреле\b", low):
+        return None, None
+    if (re.search(r"\b(?:стоп|старт)\b", low) and
+            re.search(r"\b(?:один|первый|два|второй|три|третий|четыре|четвертый|1|2|3|4)\b", low)):
+        return None, None
     for words, cmd in VOICE_CMDS:
         for w in words:
             if w in low:
@@ -294,6 +301,8 @@ class Assistant:
             "llm_mode": self.llm_mode,
             "tts_engine": self.tts_engine,
             "llm_busy": self.llm_busy,
+            "llm_task": bool(self._llm_task is not None and not self._llm_task.done()),
+            "llm_queue": (self._llm_queue.qsize() if self._llm_queue is not None else -1),
             "llm_status": self.llm_status,
             "llm_reply": self.llm_reply,
             "llm_error": self.llm_error,
@@ -510,8 +519,11 @@ class Assistant:
         self.llm_busy = False
         self.llm_status = ""
         self.llm_error = ""
-        if self._llm_task is None or self._llm_task.done():
-            self._llm_task = asyncio.create_task(self._llm_loop())
+        # Старая LLM-задача могла остаться ждать на предыдущей очереди
+        # (например, после выхода платы из ассистента). Всегда стартуем новую.
+        if self._llm_task is not None and not self._llm_task.done():
+            self._llm_task.cancel()
+        self._llm_task = asyncio.create_task(self._llm_loop())
         self._task = asyncio.create_task(self._run())
         return {"ok": True, "gain": self.gain, "screen": self.screen}
 
@@ -732,8 +744,12 @@ class Assistant:
             pass
 
     def _enqueue_llm(self, text: str) -> None:
-        if not self.llm_mode or self._llm_queue is None:
+        if not self.llm_mode or not self.running:
             return
+        if self._llm_queue is None:
+            self._llm_queue = asyncio.Queue(maxsize=8)
+        if self._llm_task is None or self._llm_task.done():
+            self._llm_task = asyncio.create_task(self._llm_loop())
         try:
             self._llm_queue.put_nowait(text)
         except asyncio.QueueFull:
@@ -800,7 +816,13 @@ class Assistant:
         elif looks_like_relay_command(text):
             word, cmd = "реле", "RELAY:invalid"
         elif self.cmds_on or self.llm_mode:
-            word, cmd = match_command(text)
+            # В LLM-режиме одинокое «стоп» не должно уводить плату в меню:
+            # это свободная речь/обрывок «реле стоп». Явное меню — «меню».
+            if self.llm_mode and re.fullmatch(
+                    r"\s*(?:стоп|остановись|выход)\s*", text.lower()):
+                word, cmd = None, None
+            else:
+                word, cmd = match_command(text)
         self.phrases.append({"text": text, "t": time.strftime("%H:%M:%S"),
                              "cmd": cmd})
         if self.clipboard and text:
@@ -1028,6 +1050,12 @@ class Assistant:
             self.error = f"поток прервался: {e}"
         finally:
             self.running = False
+            # _run мог выйти сам по [ASR] off; LLM-задача при этом осталась бы
+            # ждать старую очередь и новый start её переиспользовал. Гасим.
+            if self._llm_task is not None and not self._llm_task.done():
+                self._llm_task.cancel()
+            self._llm_task = None
+            self._llm_queue = None
         self.paused = False
 
 

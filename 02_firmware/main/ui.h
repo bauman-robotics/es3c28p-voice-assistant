@@ -32,6 +32,8 @@ int ui_host_get_font(void);
 
 /* Добавить строку в текущее текстовое окно (bigtext/asr/keyboard). */
 void ui_text_append(const char *text);
+/* Временная строка-приглашение: удаляется при следующей текстовой строке. */
+void ui_text_mic_marker(const char *text);
 void ui_set_sink(void *ta);
 void ui_register_mode_timer(void *timer);
 

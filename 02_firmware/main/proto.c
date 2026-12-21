@@ -302,6 +302,12 @@ static void handle_cmd(const char *cmd)
         audio_mic_set_stream(*arg && *arg != '0');
         return;
     }
+    if (strncmp(cmd, "micmark", 7) == 0) {
+        const char *arg = cmd + 7;
+        while (*arg == ' ') arg++;
+        ui_text_mic_marker(arg);
+        return;
+    }
     if (strcmp(cmd, "micseq") == 0) {
         audio_mic_report_seq();
         return;

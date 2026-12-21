@@ -1776,6 +1776,7 @@ async def _get_assistant():
         if not port:
             raise HTTPException(409, "нет порта")
         _asst = Assistant(sup, port, BAUD, ASSISTANT_MODEL)
+        _asst.native_micmarker = (BOARD == "esp32")
         _asst.llm_chat = _assistant_llm_chat
         _asst.speak = _assistant_llm_speak
         _asst.speak_phrase = _assistant_phrase_wav
@@ -1854,7 +1855,8 @@ async def api_assistant_settings(body: AsstBody) -> dict:
             raise HTTPException(400, "tts_engine: piper, yandex или silero")
         a.tts_engine = eng
     if body.mic_on_marker is not None:
-        a.mic_on_marker = str(body.mic_on_marker)[:32]
+        a.mic_on_marker = (str(body.mic_on_marker)
+                           .replace("\r", " ").replace("\n", " ")[:32])
     if body.record:
         a.record_path = str(OUT_DIR / "asr_self.wav")
     elif body.record is False and getattr(body, "record", None) is not None:

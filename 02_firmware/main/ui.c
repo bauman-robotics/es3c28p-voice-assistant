@@ -39,6 +39,8 @@ static lv_obj_t *s_host_ta;
 static int s_host_font;
 static int s_asr_active;
 static lv_timer_t *s_mode_timer;
+static bool s_mic_mark_active;
+static size_t s_mic_mark_prefix_len;
 
 static lv_obj_t *s_img_canvas;
 static uint8_t *s_img_buf;
@@ -103,6 +105,8 @@ static void reset_objects_locked(void)
 {
     s_host_ta = NULL;
     s_sink_ta = NULL;
+    s_mic_mark_active = false;
+    s_mic_mark_prefix_len = 0;
     s_img_canvas = NULL;
     s_img_active = false;
     if (s_mode_timer) {
@@ -257,6 +261,40 @@ void ui_show_asr(void)
     ui_unlock();
 }
 
+static void ui_remove_mic_marker_locked(void)
+{
+    if (!s_mic_mark_active || !s_sink_ta) {
+        return;
+    }
+    const char *cur = lv_textarea_get_text(s_sink_ta);
+    while (cur && strlen(cur) > s_mic_mark_prefix_len) {
+        lv_textarea_delete_char(s_sink_ta);
+        cur = lv_textarea_get_text(s_sink_ta);
+    }
+    s_mic_mark_active = false;
+    s_mic_mark_prefix_len = 0;
+}
+
+/* Показать временную строку-приглашение (например, «.»). Она будет
+ * удалена при следующей обычной строке ui_text_append(). */
+void ui_text_mic_marker(const char *text)
+{
+    if (!text || !*text) {
+        return;
+    }
+    ui_lock();
+    ui_remove_mic_marker_locked();
+    if (s_sink_ta) {
+        const char *cur = lv_textarea_get_text(s_sink_ta);
+        s_mic_mark_prefix_len = cur ? strlen(cur) : 0;
+        lv_textarea_add_text(s_sink_ta, text);
+        lv_textarea_add_char(s_sink_ta, '\n');
+        lv_textarea_set_cursor_pos(s_sink_ta, LV_TEXTAREA_CURSOR_LAST);
+        s_mic_mark_active = true;
+    }
+    ui_unlock();
+}
+
 void ui_text_append(const char *text)
 {
     if (!text) {
@@ -272,6 +310,7 @@ void ui_text_append(const char *text)
         s_host_font = 0;
     }
     if (s_sink_ta) {
+        ui_remove_mic_marker_locked();
         lv_textarea_add_text(s_sink_ta, text);
         lv_textarea_add_char(s_sink_ta, '\n');
         lv_textarea_set_cursor_pos(s_sink_ta, LV_TEXTAREA_CURSOR_LAST);

@@ -443,6 +443,9 @@ class Assistant:
         self._display_lines: list[str] = []
         self._mic_marker_pending = False
         self.redraw_until = 0.0
+        # ESP32 firmware умеет CMD:micmark (строку-приглашение удаляет сама
+        # плата). Для старой STM32-прошивки остаётся перерисовка через CMD:asr.
+        self.native_micmarker = False
         self.seconds = 0.0              # сколько звука обработано
         self.blocks = 0
         self.rearms = 0
@@ -505,6 +508,7 @@ class Assistant:
                 0.0, self._cmd_mode_deadline - time.time()), 1)
                 if self.active_stream == "command" else 0.0,
             "mic_on_marker": self.mic_on_marker,
+            "native_micmarker": self.native_micmarker,
             "streams": {
                 "main": {
                     "label": "Основной", "active": self.active_stream == "main",
@@ -1540,9 +1544,11 @@ class Assistant:
                 self._display_lines = self._display_lines[-40:]
                 self._mic_marker_pending = True
                 try:
+                    payload = (("CMD:micmark " + marker)
+                               if self.native_micmarker else marker)
                     await self._sup("POST", "/api/uart/write",
                                     {"port": self._port, "baud": self._baud,
-                                     "text": marker + "\n"}, timeout=10)
+                                     "text": payload + "\n"}, timeout=10)
                 except Exception:                 # noqa: BLE001
                     pass
                 continue
@@ -1555,7 +1561,7 @@ class Assistant:
             self._display_lines.append(line)
             self._display_lines = self._display_lines[-40:]
             try:
-                if was_marker:
+                if was_marker and not self.native_micmarker:
                     # textarea не умеет удалять строку: чистим окно ассистента
                     # и возвращаем в него весь текст уже без точки.
                     self.redraw_until = time.time() + 8.0

@@ -408,6 +408,9 @@ def relay_cmd(channel: int, state: int) -> dict:
     with RELAY_LOCK:
         try:
             ser = _relay_open(port, cfg["baud"])
+            # Другой открыватель порта (например, опрос плат CMD:id на 512000)
+            # мог изменить termios. Перед кадром снова включаем 9600.
+            ser.baudrate = cfg["baud"]
             _relay_send(ser, channel, state)
         except Exception as e:
             global _relay_ser, _relay_ser_key
@@ -751,8 +754,15 @@ def _byid_board(p: dict) -> str:
 
 def identify_boards() -> dict:
     out = []
+    relay_devs = {p["device"] for p in _relay_ports()}
     with _IDENTIFY_LOCK:
         for p in _ports():
+            # USB-реле — не плата ассистента. Нельзя спрашивать его CMD:id:
+            # _get_writer откроет ttyUSB на 512000 и собьёт 9600 у CH340.
+            if p["device"] in relay_devs:
+                out.append({**p, "board": "relay", "legacy": False,
+                            "id": "relay4", "error": ""})
+                continue
             r = identify_port({"port": p["device"]})
             board = r.get("board", "unknown") if r.get("ok") else "unknown"
             legacy = bool(r.get("legacy")) if r.get("ok") else False

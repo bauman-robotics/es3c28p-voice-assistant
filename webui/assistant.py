@@ -1138,6 +1138,8 @@ class Assistant:
                                  source="command")
         else:
             self.cmd_partial = part
+            if self.active_stream == "main" and part and is_command_keyword(part):
+                self._activate_command_mode()
             # Таймер паузы обновляем только по завершённой команде/ключевому
             # слову, а не по partial: иначе шум и «залипший» partial из
             # грамматики не дают вернуться в основной режим.
@@ -1216,6 +1218,11 @@ class Assistant:
             self._partial_start_audio = None
         else:
             self.partial = part
+            # Ждать final необязательно: слово «команда» в partial уже
+            # означает намерение, а метка появится на дисплее раньше.
+            if self.active_stream == "main" and is_command_keyword(part):
+                self._activate_command_mode()
+                self.partial = ""
 
     def _voice_to_cmd(self, text: str):
         """Фраза → команда платы (по грамматике)."""
@@ -1603,6 +1610,10 @@ class Assistant:
                                     self._partial_start_audio = max(
                                         0.0, pos - len(x16) / VOSK_RATE)
                                 self.partial = part
+                                if (self.active_stream == "main" and part
+                                        and is_command_keyword(part)):
+                                    self._activate_command_mode()
+                                    self.partial = ""
                             except Exception as e:           # noqa: BLE001
                                 self.error = f"ASR ops: {e}"
                                 self._remote_reset = True

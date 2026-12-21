@@ -77,6 +77,14 @@ ADDR_RE = re.compile(r"0x[0-9A-Fa-f]+")
 SERIAL_RE = re.compile(r"[0-9A-Fa-f]{6,32}")
 DEV_RE = re.compile(r"/dev/(?:ttyUSB|ttyACM)\d+")
 
+# USB-реле LCUS-4 / CH340: отдельный последовательный порт, не путать с платами.
+RELAY_DEFAULTS = PROJ / "data" / "relay4.default.json"
+RELAY_CFG = PROJ / "data" / "relay4.json"
+RELAY_STATE = PROJ / "data" / "relay4_state.json"
+RELAY_LOCK = threading.Lock()
+_relay_ser = None
+_relay_ser_key = None
+
 STLINK_LOCK = threading.Lock()                   # один st-flash за раз
 UART_LOCK = threading.Lock()
 _IDENTIFY_LOCK = threading.Lock()
@@ -276,6 +284,188 @@ def _get_writer(dev: str, baud: int):
         _writer["key"] = key
         _writer["ser"] = ser
         return ser
+
+
+# --------------------------------------------------------------------------- #
+# USB-реле LCUS-4 (CH340, 9600 8N1): отдельный супервизор не нужен
+# --------------------------------------------------------------------------- #
+def _relay_cfg() -> dict:
+    out = {"port": "auto", "baud": 9600, "pulse_ms": 500,
+           "channels": ["Канал 1", "Канал 2", "Канал 3", "Канал 4"]}
+    for path in (RELAY_DEFAULTS, RELAY_CFG):
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                out.update(d)
+        except Exception:
+            continue
+    try:
+        out["baud"] = int(out.get("baud") or 9600)
+        out["pulse_ms"] = max(50, min(10000, int(out.get("pulse_ms") or 500)))
+        ch = list(out.get("channels") or [])
+        out["channels"] = (ch + ["Канал 1", "Канал 2", "Канал 3", "Канал 4"])[:4]
+    except Exception:
+        pass
+    return out
+
+
+def _relay_ports() -> list[dict]:
+    """CH340 (VID:PID 1a86:7523) и другие похожие USB-serial порты."""
+    out = []
+    try:
+        from serial.tools import list_ports
+        for p in list_ports.comports():
+            desc = (p.description or "") + " " + (p.hwid or "")
+            if ((p.vid, p.pid) == (0x1A86, 0x7523) or
+                    "CH340" in desc.upper() or "CH34" in desc.upper()):
+                out.append({"device": p.device, "description": p.description or "",
+                            "hwid": p.hwid or ""})
+    except Exception:
+        pass
+    return out
+
+
+def _relay_active_port(cfg: dict | None = None) -> str:
+    cfg = cfg or _relay_cfg()
+    want = str(cfg.get("port") or "auto")
+    cand = _relay_ports()
+    if want and want != "auto":
+        if os.path.exists(want):
+            return want
+        # сохранённый номер мог смениться после переподключения
+        if cand:
+            return cand[0]["device"]
+        return ""
+    return cand[0]["device"] if cand else ""
+
+
+def _relay_state() -> list[bool | None]:
+    try:
+        d = json.loads(RELAY_STATE.read_text(encoding="utf-8"))
+        st = d.get("state")
+        if isinstance(st, list) and len(st) == 4:
+            return [bool(x) if x is not None else None for x in st]
+    except Exception:
+        pass
+    return [None, None, None, None]
+
+
+def _relay_save_state(state: list[bool | None]) -> None:
+    try:
+        RELAY_STATE.parent.mkdir(parents=True, exist_ok=True)
+        RELAY_STATE.write_text(json.dumps({"state": state}, ensure_ascii=False),
+                               encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _relay_open(port: str, baud: int):
+    global _relay_ser, _relay_ser_key
+    import serial
+    key = (port, baud)
+    if _relay_ser is not None and _relay_ser_key == key and getattr(_relay_ser, "is_open", False):
+        return _relay_ser
+    if _relay_ser is not None:
+        try:
+            _relay_ser.close()
+        except Exception:
+            pass
+    _relay_ser = serial.Serial(port, baud, bytesize=8, parity="N",
+                              stopbits=1, timeout=0.2, write_timeout=1.0)
+    _relay_ser_key = key
+    return _relay_ser
+
+
+def _relay_send(ser, channel: int, state: int) -> None:
+    # LCUS-4: A0 0N 01 A1+N / A0 0N 00 A0+N
+    frame = bytes([0xA0, int(channel), int(state),
+                   (0xA0 + int(channel) + int(state)) & 0xFF])
+    ser.reset_input_buffer()
+    ser.write(frame)
+    ser.flush()
+    time.sleep(0.15)
+
+
+def relay_cmd(channel: int, state: int) -> dict:
+    if channel not in (1, 2, 3, 4) or state not in (0, 1):
+        return {"ok": False, "detail": "канал 1..4, состояние 0/1"}
+    cfg = _relay_cfg()
+    port = _relay_active_port(cfg)
+    if not port:
+        return {"ok": False, "detail": "USB-реле CH340 не найдено"}
+    with RELAY_LOCK:
+        try:
+            ser = _relay_open(port, cfg["baud"])
+            _relay_send(ser, channel, state)
+        except Exception as e:
+            global _relay_ser, _relay_ser_key
+            _relay_ser = None
+            _relay_ser_key = None
+            return {"ok": False, "detail": f"реле {port}: {e}"}
+        st = _relay_state()
+        st[channel - 1] = bool(state)
+        _relay_save_state(st)
+    log_event("relay4", True, f"CH{channel}={'ON' if state else 'OFF'}")
+    return {"ok": True, "port": port, "baud": cfg["baud"], "channel": channel,
+            "state": st, "silent": True, "verified": False,
+            "detail": "команда отправлена; плата LCUS-4 не отвечает на FF"}
+
+
+def relay_status() -> dict:
+    cfg = _relay_cfg()
+    port = _relay_active_port(cfg)
+    return {"ok": True, "port": port, "baud": cfg["baud"],
+            "channels": cfg["channels"], "state": _relay_state(),
+            "silent": True, "verified": False,
+            "detail": ("нет USB-реле CH340" if not port else
+                       "статус из кэша; LCUS-4 не отвечает на FF")}
+
+
+def relay_all(state: int) -> dict:
+    if state not in (0, 1):
+        return {"ok": False, "detail": "state 0/1"}
+    for ch in (1, 2, 3, 4):
+        r = relay_cmd(ch, state)
+        if not r.get("ok"):
+            return r
+    return {**relay_status(), "ok": True, "all": bool(state)}
+
+
+def relay_pulse(channel: int, ms: int | None = None) -> dict:
+    if channel not in (1, 2, 3, 4):
+        return {"ok": False, "detail": "канал 1..4"}
+    ms = max(50, min(10000, int(ms if ms is not None else _relay_cfg()["pulse_ms"])))
+    r1 = relay_cmd(channel, 1)
+    if not r1.get("ok"):
+        return r1
+    time.sleep(ms / 1000.0)
+    r2 = relay_cmd(channel, 0)
+    if not r2.get("ok"):
+        return r2
+    return {**r2, "ok": True, "pulse_ms": ms, "channel": channel}
+
+
+def relay_connect(port: str) -> dict:
+    if not port or not DEV_RE.fullmatch(str(port)):
+        return {"ok": False, "detail": "нужен /dev/ttyUSB*"}
+    if not os.path.exists(port):
+        return {"ok": False, "detail": f"нет {port}"}
+    global _relay_ser, _relay_ser_key
+    with RELAY_LOCK:
+        try:
+            if _relay_ser is not None:
+                _relay_ser.close()
+        except Exception:
+            pass
+        _relay_ser = None
+        _relay_ser_key = None
+        cfg = _relay_cfg()
+        try:
+            RELAY_CFG.write_text(json.dumps({**cfg, "port": port}, ensure_ascii=False,
+                                          indent=1), encoding="utf-8")
+        except Exception:
+            pass
+    return {"ok": True, "port": port, "baud": cfg["baud"]}
 
 
 def uart_write(body: dict) -> dict:
@@ -1757,6 +1947,9 @@ ROUTES = [
     ("POST", "/api/stm32/mic/latest", "скопировать последнюю запись STM32"),
     ("GET", "/api/audio/files", "список data/audio через webui ESP32"),
     ("POST", "/api/audio/play", "{name} — проиграть файл через ESP32"),
+    ("GET", "/api/relay4/ports", "найти USB-реле CH340"),
+    ("GET", "/api/relay4/status", "статус 4-канального реле"),
+    ("POST", "/api/relay4/on|off|set|all|pulse", "управление каналами 1..4"),
     ("GET", "/api/assistant/voice_test/state", "состояние теста голосов"),
     ("POST", "/api/assistant/voice_test/{start,stop}", "запуск/остановка теста"),
     ("GET", "/api/audio/player", "состояние плеера"),
@@ -1897,6 +2090,31 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(esp_audio_files())
             elif method == "POST" and path == "/api/audio/play":
                 self._send(esp_audio_play(self._body()))
+            elif method == "GET" and path == "/api/relay4/ports":
+                self._send({"ok": True, "ports": _relay_ports(),
+                            "active": _relay_active_port()})
+            elif method == "GET" and path == "/api/relay4/status":
+                self._send(relay_status())
+            elif method == "POST" and path == "/api/relay4/on":
+                b = self._body()
+                self._send(relay_cmd(int(b.get("channel") or 0), 1))
+            elif method == "POST" and path == "/api/relay4/off":
+                b = self._body()
+                self._send(relay_cmd(int(b.get("channel") or 0), 0))
+            elif method == "POST" and path == "/api/relay4/set":
+                b = self._body()
+                self._send(relay_cmd(int(b.get("channel") or 0),
+                                      int(b.get("state") or 0)))
+            elif method == "POST" and path == "/api/relay4/all":
+                b = self._body()
+                self._send(relay_all(int(b.get("state") or 0)))
+            elif method == "POST" and path == "/api/relay4/pulse":
+                b = self._body()
+                self._send(relay_pulse(int(b.get("channel") or 0),
+                                       b.get("ms")))
+            elif method == "POST" and path == "/api/relay4/connect":
+                b = self._body()
+                self._send(relay_connect(str(b.get("port") or "")))
             elif method == "POST" and path == "/api/uart/pull":
                 self._send(uart_pull(self._body()))
             elif method == "POST" and path == "/api/uart/write":

@@ -1,11 +1,14 @@
 {
-  "model": "deepseek-flash",
-  "base_url": "https://api.deepseek.com/v1/chat/completions",
-  "max_tokens": 250,
-  "temperature": 0.4,
-  "timeout": 30,
-  "history_turns": 6,
-  "thinking_disabled": true,
-  "prompt_file": "data/prompts/voice_assistant.yaml",
-  "prompt_key": "neutral"
+ "model": "deepseek-flash",
+ "base_url": "https://api.deepseek.com/v1/chat/completions",
+ "max_tokens": 250,
+ "temperature": 0.4,
+ "timeout": 30,
+ "history_turns": 6,
+ "thinking_disabled": true,
+ "prompt_file": "data/prompts/voice_assistant.yaml",
+ "prompt_key": "neutral",
+ "fallback_reply": "Чего-чего.",
+ "fallback_marker": "[[UNCLEAR]]",
+ "fallback_enabled": true
 }

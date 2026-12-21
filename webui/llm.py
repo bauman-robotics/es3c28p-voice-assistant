@@ -53,6 +53,9 @@ def _load_settings() -> dict[str, Any]:
         "thinking_disabled": True,
         "prompt_file": "data/prompts/voice_assistant.yaml",
         "prompt_key": "neutral",
+        "fallback_reply": "Чего-чего.",
+        "fallback_marker": "[[UNCLEAR]]",
+        "fallback_enabled": True,
     }
     for path in (SETTINGS_DEFAULT, SETTINGS):
         try:
@@ -84,7 +87,25 @@ def _load_system(settings: dict[str, Any]) -> str:
         raise LLMError(f"не прочитан промпт {path}: {e}") from e
     if not text:
         raise LLMError(f"пустой system в {path} [{settings['prompt_key']}]")
+    marker = str(settings.get("fallback_marker") or "").strip()
+    if settings.get("fallback_enabled", True) and marker:
+        text += ("\nЕсли не понял(а) запрос, не задавай длинных уточнений — "
+                 f"ответь ровно одной строкой: {marker}")
     return text
+
+
+def _fallback_if_unclear(reply: str, fallback: str) -> str:
+    """Если модель явно не поняла запрос — вернуть короткий ответ из конфига."""
+    fb = str(fallback or "").strip()
+    if not fb:
+        return reply
+    low = reply.lower().replace("ё", "е")
+    markers = (
+        "не совсем понял", "не понял", "не понимаю", "не могу понять",
+        "не уверен", "не ясно", "непонятно", "что именно",
+        "что вы имеете в виду", "уточните", "поясните",
+    )
+    return fb if any(m in low for m in markers) else reply
 
 
 class DeepSeekChat:
@@ -111,6 +132,9 @@ class DeepSeekChat:
             "prompt_key": self.settings["prompt_key"],
             "prompts": self.prompts,
             "max_tokens": self.settings["max_tokens"],
+            "fallback_reply": self.settings.get("fallback_reply", ""),
+            "fallback_marker": self.settings.get("fallback_marker", ""),
+            "fallback_enabled": bool(self.settings.get("fallback_enabled", True)),
             "history_turns": self.settings["history_turns"],
             "history": self.history[-self.settings["history_turns"] * 2:],
             "usage": dict(self.totals),
@@ -206,6 +230,16 @@ class DeepSeekChat:
                 self._log_usage({}, elapsed_ms, "empty_text", action)
                 raise LLMError("DeepSeek: пустой текст ответа")
             usage = data.get("usage") or {}
+            # Короткий ответ на непонятный вопрос — только при включённом
+            # флаге fallback_enabled. Модель может вернуть маркер «не понял»,
+            # тогда озвучиваем сохранённую фразу из fallback_reply.
+            if self.settings.get("fallback_enabled", True):
+                fb = self.settings.get("fallback_reply", "")
+                marker = self.settings.get("fallback_marker", "")
+                if marker and marker.lower() in reply.lower():
+                    reply = str(fb or "").strip() or reply
+                else:
+                    reply = _fallback_if_unclear(reply, fb)
             # сохраняем только короткую историю
             self.history.append({"role": "user", "content": text})
             self.history.append({"role": "assistant", "content": reply})

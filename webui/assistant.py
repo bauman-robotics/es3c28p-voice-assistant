@@ -432,6 +432,11 @@ class Assistant:
         self.active_stream = "main"     # main | command
         self._cmd_last_activity = 0.0
         self._cmd_mode_deadline = 0.0
+        self._cmd_mode_changed_at = 0.0
+        # Строка-индикатор на дисплее платы: отправляется, когда микрофон
+        # снова включён (старт и после TTS/озвучки). Настраивается в
+        # data/asr_settings*.json ключом mic_on_marker; пустая строка — выкл.
+        self.mic_on_marker = "."
         self.seconds = 0.0              # сколько звука обработано
         self.blocks = 0
         self.rearms = 0
@@ -493,6 +498,7 @@ class Assistant:
             "command_mode_remaining": round(max(
                 0.0, self._cmd_mode_deadline - time.time()), 1)
                 if self.active_stream == "command" else 0.0,
+            "mic_on_marker": self.mic_on_marker,
             "streams": {
                 "main": {
                     "label": "Основной", "active": self.active_stream == "main",
@@ -611,6 +617,8 @@ class Assistant:
             pass
         self._cmd_last_activity = time.time()
         self._cmd_mode_deadline = 0.0
+        if self.running and self.mic_on_marker:
+            self._outbox.append(self.mic_on_marker)
         return {"ok": True, "paused": False}
 
     async def start(self, gain=None, cmds=None, screen=None,
@@ -787,6 +795,8 @@ class Assistant:
             pass
 
         self.running = True
+        if self.mic_on_marker:
+            self._outbox.append(self.mic_on_marker)
         self._loop = asyncio.get_running_loop()
         self._llm_queue = asyncio.Queue(maxsize=8)
         self.llm_busy = False
@@ -1048,13 +1058,38 @@ class Assistant:
                 pass
             self._remote_client = None
 
-    def _activate_command_mode(self) -> None:
-        was = self.active_stream
-        self.active_stream = "command"
-        self._cmd_last_activity = time.time()
-        self._cmd_mode_deadline = time.time() + COMMAND_MODE_TIMEOUT
+    def _reset_command_recognizer(self) -> None:
+        """Пересоздать командный Vosk с чистым контекстом грамматики."""
+        if self._model is None:
+            return
+        try:
+            import vosk
+            with self._cmd_lock:
+                if self._cmd_rec is not None:
+                    self._retired.append(self._cmd_rec)
+                self._cmd_rec = vosk.KaldiRecognizer(
+                    self._model, VOSK_RATE,
+                    json.dumps(command_grammar_phrases(), ensure_ascii=False))
+                self._cmd_rec.SetWords(True)
+        except Exception:                                # noqa: BLE001
+            pass
         self.cmd_partial = ""
-        if was != "command":
+
+    def _activate_command_mode(self, restart: bool = False) -> None:
+        was = self.active_stream
+        now = time.time()
+        # Первый вход — всегда новый ограниченный поток. Повторное «команда»
+        # перезапускает его, но гасим эхо того же слова в течение 1 с.
+        reset = (was != "command")
+        if restart and was == "command":
+            reset = (now - self._cmd_mode_changed_at >= 1.0)
+        self.active_stream = "command"
+        self._cmd_last_activity = now
+        self._cmd_mode_deadline = now + COMMAND_MODE_TIMEOUT
+        self.cmd_partial = ""
+        if reset:
+            self._cmd_mode_changed_at = now
+            self._reset_command_recognizer()
             # Видимая метка на экране самих плат (шрифт экрана ассистента).
             self._outbox.append("КОМАНДА")
 
@@ -1338,8 +1373,7 @@ class Assistant:
                     self.cmd_partial = ""
                 return
             if is_command_keyword(text):
-                self._cmd_last_activity = time.time()
-                self._cmd_mode_deadline = time.time() + COMMAND_MODE_TIMEOUT
+                self._activate_command_mode(restart=True)
                 self.cmd_partial = ""
                 return
         word, cmd = (None, None)

@@ -1646,6 +1646,7 @@ class AsstBody(BaseModel):
     record: bool = False               # писать в WAV то, что идёт в Vosk
     llm_mode: bool | None = None       # свободная речь → LLM → TTS
     tts_engine: str | None = None      # piper | yandex
+    mic_on_marker: str | None = None   # строка на дисплей при включении микрофона
 
 
 _asst = None
@@ -1852,6 +1853,8 @@ async def api_assistant_settings(body: AsstBody) -> dict:
         if eng not in ("piper", "yandex", "silero"):
             raise HTTPException(400, "tts_engine: piper, yandex или silero")
         a.tts_engine = eng
+    if body.mic_on_marker is not None:
+        a.mic_on_marker = str(body.mic_on_marker)[:32]
     if body.record:
         a.record_path = str(OUT_DIR / "asr_self.wav")
     elif body.record is False and getattr(body, "record", None) is not None:
@@ -1865,7 +1868,8 @@ async def api_assistant_settings(body: AsstBody) -> dict:
     _asr_save(a)
     a.clipboard = bool(body.clipboard)
     return {"ok": True, **{k: a.state()[k] for k in (
-        "gain", "cmds_on", "screen", "clipboard", "llm_mode", "tts_engine")}}
+        "gain", "cmds_on", "screen", "clipboard", "llm_mode", "tts_engine",
+        "mic_on_marker")}}
 
 
 @app.post("/api/assistant/backend")
@@ -2147,6 +2151,7 @@ def _asr_save(a) -> None:
             "asr_backend": a.asr_backend,
             "llm_mode": a.llm_mode, "tts_engine": a.tts_engine,
             "record_ring_sec": a.record_ring_sec,
+            "mic_on_marker": a.mic_on_marker,
         }, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception:                                  # noqa: BLE001
         pass
@@ -2474,6 +2479,8 @@ async def _apply_saved_settings() -> None:
     a.llm_mode = bool(cfg.get("llm_mode", a.llm_mode))
     if str(cfg.get("tts_engine") or "") in ("piper", "yandex", "silero"):
         a.tts_engine = str(cfg["tts_engine"])
+    if "mic_on_marker" in cfg:
+        a.mic_on_marker = str(cfg.get("mic_on_marker") or "")[:32]
     if "record_ring_sec" in cfg:
         try:
             a.record_ring_sec = max(0.0, min(float(cfg["record_ring_sec"]), 600.0))

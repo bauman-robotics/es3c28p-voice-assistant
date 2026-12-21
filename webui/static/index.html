@@ -570,6 +570,10 @@
                 <option value="6">x64</option>
               </select>
             </label>
+            <label>Метка микрофона
+              <input type="text" id="asr-mic-marker" maxlength="20"
+                     placeholder="." style="width:70px" onchange="asrSaveSettings()">
+            </label>
             <label class="muted"><input type="checkbox" id="asr-cmds">
               выполнять команды платы</label>
             <label class="muted"><input type="checkbox" id="asr-clip">
@@ -1576,6 +1580,11 @@ function asrRender(st) {
   if (ttsSel && st.tts_engine && document.activeElement !== ttsSel) {
     ttsSel.value = st.tts_engine;
   }
+  const markerInp = document.getElementById('asr-mic-marker');
+  if (markerInp && st.mic_on_marker !== undefined &&
+      document.activeElement !== markerInp) {
+    markerInp.value = st.mic_on_marker;
+  }
 
   if (st.llm_busy) { st1.textContent = 'LLM: ' + (st.llm_status || 'думаю') + '…'; }
   else if (st.loading) { st1.textContent = 'загрузка модели…'; }
@@ -1810,8 +1819,10 @@ function asrSaveSettings() {
   const llm = document.getElementById('asr-llm')?.checked || false;
   const tts = document.getElementById('asr-tts')?.value || 'piper';
   const model = document.getElementById('asr-model')?.value || null;
+  const marker = document.getElementById('asr-mic-marker')?.value ?? '.';
   api('/api/assistant/settings', {gain, cmds, screen, clipboard: clip, model,
-                                   llm_mode: llm, tts_engine: tts}).catch(() => {});
+                                   llm_mode: llm, tts_engine: tts,
+                                   mic_on_marker: marker}).catch(() => {});
 }
 async function windowSettingsRefresh() {
   try {

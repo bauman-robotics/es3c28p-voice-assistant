@@ -1893,11 +1893,14 @@ async def api_assistant_ring_save() -> dict:
     while path.exists():
         path = RING_SAVE_DIR / f"{base}_{n}.wav"
         n += 1
-    data = a.ring_wav()
+    was_recording = bool(a._ring_recording)
+    data = a.ring_wav(clear=was_recording)
     path.write_bytes(data)
     return {"ok": True, "file": str(path), "name": path.name,
             "bytes": len(data), "duration": st.get("ring_duration"),
-            "ring_recording": st.get("ring_recording")}
+            "cleared": was_recording,
+            "ring_recording": a._ring_recording,
+            "ring_duration": _ring_state(a).get("ring_duration")}
 
 
 @app.post("/api/assistant/ring/record/stop")
@@ -1910,7 +1913,9 @@ async def api_assistant_ring_record_stop() -> dict:
 @app.post("/api/assistant/ring/record/start")
 async def api_assistant_ring_record_start() -> dict:
     a = await _get_assistant()
-    a._ring_recording = True
+    # После остановки продолжение — это новая запись с нуля; старый
+    # остановленный буфер считаем уже сохранённым/разобранным.
+    a._ring_clear()
     return {"ok": True, **_ring_state(a)}
 
 

@@ -1271,9 +1271,16 @@ async function ringSave() {
   try {
     const r = await api('/api/assistant/ring/save', {});
     if (st) {
-      st.textContent = r.ok
-        ? ('сохранено: ' + r.file + ' · ' + (r.duration ?? '?') + ' с')
-        : ('ошибка: ' + (r.detail || '?'));
+      if (!r.ok) st.textContent = 'ошибка: ' + (r.detail || '?');
+      else {
+        let msg = 'сохранено: ' + r.file + ' · ' + (r.duration ?? '?') + ' с';
+        if (r.cleared) msg += ' · буфер очищен, новая запись с нуля';
+        st.textContent = msg;
+      }
+    }
+    if (r.ok && r.cleared) {
+      ringRecording = true;
+      ringSetTime(0, 0);
     }
   } catch (e) {
     if (st) st.textContent = 'ошибка связи';
@@ -1287,6 +1294,7 @@ async function ringRecordToggle() {
       : '/api/assistant/ring/record/start';
     const r = await api(path, {});
     ringRecording = r.ring_recording !== false;
+    if (ringRecording && path.endsWith('/start')) ringSetTime(0, 0);
     const rb = document.getElementById('ring-rec-toggle');
     if (rb) rb.textContent = ringRecording ? '⏸ Остановить запись' : '▶ Продолжить запись';
     const rs = document.getElementById('ring-rec-state');

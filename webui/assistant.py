@@ -654,9 +654,14 @@ class Assistant:
             "ring_recording": bool(self._ring_recording),
         }
 
-    def ring_wav(self) -> bytes:
+    def ring_wav(self, clear: bool = False) -> bytes:
         with self._ring_lock:
             pcm = bytes(self._ring)
+            if clear:
+                # Атомарно: отдать снимок и начать новый файл с нуля.
+                self._ring.clear()
+                self._ring_written = 0
+                self._ring_started_at = time.time()
         import io
         import wave
         buf = io.BytesIO()

@@ -1942,7 +1942,9 @@ async def api_assistant_ring_save() -> dict:
     if float(st.get("ring_duration") or 0) <= 0.01:
         raise HTTPException(409, "буфер записи пуст")
     RING_SAVE_DIR.mkdir(parents=True, exist_ok=True)
-    base = time.strftime("asr_ring_%Y%m%d_%H%M%S")
+    # В имени сразу видно плату: ..._esp.wav / ..._stm.wav (+ .jsonl).
+    tag = "stm" if BOARD == "stm32" else "esp"
+    base = time.strftime(f"asr_ring_%Y%m%d_%H%M%S_{tag}")
     path = RING_SAVE_DIR / f"{base}.wav"
     n = 2
     while path.exists():

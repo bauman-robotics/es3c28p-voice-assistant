@@ -90,6 +90,17 @@ BAUD = 512000
 
 app = FastAPI(title="ES3C28P ESP32-S3 — веб-интерфейс")
 
+
+@app.middleware("http")
+async def _no_cache_api(request, call_next):
+    """GET /api/state и другие ответы не должны кэшироваться браузером:
+    иначе окно после подключения платы продолжает показывать «порта нет»."""
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
 # картинки README ссылаются относительными путями (photos/menu.jpg)
 if PHOTOS.is_dir():
     app.mount("/photos", StaticFiles(directory=str(PHOTOS)), name="photos")

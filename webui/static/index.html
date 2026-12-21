@@ -728,8 +728,9 @@ window.addEventListener('hashchange', () => {
 
 /* ---------- состояние ---------- */
 async function api(path, body, method = 'POST') {
-  const r = await fetch(path, method === 'GET' ? {} :
-    {method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+  const r = await fetch(path, method === 'GET' ? {cache: 'no-store'} :
+    {cache: 'no-store', method, headers: {'Content-Type': 'application/json'},
+     body: JSON.stringify(body || {})});
   return r.json();
 }
 

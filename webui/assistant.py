@@ -126,7 +126,9 @@ def _norm_voice(text: str) -> str:
 
 
 _RELAY_PREFIX_ALIASES = (
-    # Наблюдаемые ошибки Vosk на «реле старт/стоп один-два».
+    # Наблюдаемые ошибки Vosk/ops на «реле старт/стоп один-четыре».
+    ("как короли", "реле"),
+    ("а где", "реле"),
     ("многим старк", "реле один старт"),
     ("реле стоит один", "реле стоп один"),
     ("при старта", "реле три старт"),
@@ -134,9 +136,17 @@ _RELAY_PREFIX_ALIASES = (
     ("параллель", "реле"),
     ("ролей", "реле"),
     ("орви", "реле"),
+    ("руле", "реле"),
+    ("короли", "реле"),
+    ("ноги", "реле"),
+    ("прилетели", "реле три"),
+    ("одиннадцатого", "один старт"),
     ("четыреста", "четыре старт"),
     ("ли одиннадцатая", "реле один старт"),
     ("или триста", "реле три старт"),
+    ("где", "реле"),
+    ("лет", "реле"),
+    ("ли", "реле"),
     ("вест мертвы", "реле старт"),
     ("вест мертвый", "реле старт"),
     ("вест мертвые", "реле старт"),
@@ -158,6 +168,40 @@ def _apply_relay_aliases(s: str) -> str:
     for src, dst in _RELAY_PREFIX_ALIASES:
         s = re.sub(r"(?<!\w)" + re.escape(src) + r"(?!\w)", dst, s)
     s = re.sub(r"реле\s+старта(?=\s|$)", "реле старт", s)
+    return s
+
+
+def _fold_relay_action_prefix(s: str) -> str:
+    """Привести естественные формы к «реле N старт/стоп».
+
+    «включи реле один», «выключи реле два», «реле включи три» → канон.
+    Возвращаемся к канону до разбиения на несколько команд.
+    """
+    starts = sorted(_RELAY_START, key=len, reverse=True)
+    stops = sorted(_RELAY_STOP, key=len, reverse=True)
+    acts = "|".join(re.escape(x) for x in starts + stops)
+    nums = "|".join(re.escape(x) for x in _RELAY_NUM)
+    target = rf"(?:номер\s+)?(?:{nums}|все|всех)"
+    # Не трогаем фразу, где после номера уже стоит действие:
+    # «включи реле один старт» иначе получило бы два «старт».
+    def state_of(act: str) -> str:
+        return "старт" if act in _RELAY_START else "стоп"
+
+    def repl_action_first(m):
+        act, n = m.group(1), m.group(2)
+        return f"реле {n} {state_of(act)}"
+
+    s = re.sub(
+        rf"(?<!\w)({acts})\s+реле\s+({target})(?!\w)"
+        rf"(?!\s+(?:{acts})\b)",
+        repl_action_first, s)
+    s = re.sub(
+        rf"(?<!\w)реле\s+({acts})\s+({target})(?!\w)"
+        rf"(?!\s+(?:{acts})\b)",
+        repl_action_first, s)
+    s = re.sub(
+        rf"(?<!\w)({acts})\s+(все|всех)\s+реле\b",
+        lambda m: f"реле {m.group(2)} {state_of(m.group(1))}", s)
     return s
 
 
@@ -217,7 +261,7 @@ def _match_relay_segment(s: str):
 
 def match_relay_commands(text: str) -> list[str]:
     """Все реле-команды в одной распознанной фразе."""
-    s = _apply_relay_aliases(_norm_voice(text))
+    s = _fold_relay_action_prefix(_apply_relay_aliases(_norm_voice(text)))
     out: list[str] = []
     # Несколько команд в одной фразе: «реле один старт реле два старт».
     for part in re.split(r"(?=\bреле(?:\s|$))", s):
@@ -234,9 +278,9 @@ def match_relay_command(text: str):
 
 
 def looks_like_relay_command(text: str) -> bool:
-    """Только «реле …» с действием, но не по шаблону — тоже не отдавать в LLM."""
-    s = _norm_voice(text)
-    return bool(re.match(r"^реле(?:\s|$)", s) and
+    """Реле-фраза с действием, но не по шаблону — тоже не отдавать в LLM."""
+    s = _fold_relay_action_prefix(_apply_relay_aliases(_norm_voice(text)))
+    return bool(re.search(r"\bреле\b", s) and
                 re.search(r"\b(?:старт|стоп|включ|выключ|вкл|выкл|замкни|разомкни|запусти)\b", s))
 
 

@@ -1043,13 +1043,21 @@ class Assistant:
             self._remote_client = None
 
     def _activate_command_mode(self) -> None:
+        was = self.active_stream
         self.active_stream = "command"
         self._cmd_last_activity = time.time()
         self.cmd_partial = ""
+        if was != "command":
+            # Видимая метка на экране самих плат (шрифт экрана ассистента).
+            self._outbox.append("КОМАНДА")
 
     def _activate_main_mode(self) -> None:
+        was = self.active_stream
         self.active_stream = "main"
         self.cmd_partial = ""
+        if was == "command":
+            # Возврат в обычный режим — визуальный разделитель на дисплее.
+            self._outbox.append("-----------")
 
     def _cmd_worker_loop(self) -> None:
         """Второй поток Vosk: ограниченная грамматика команд."""

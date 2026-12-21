@@ -571,11 +571,14 @@
             <button class="ghost" onclick="asrPause()">Пауза</button>
             <button class="ghost" onclick="asrResume()">Продолжить</button>
             <button class="ghost" onclick="asrClear()">Очистить</button>
+            <button class="ghost small" id="echo-btn" onclick="echoTest()"
+                    title="Записать 3 секунды с микрофона ESP32 и проиграть через динамик ESP32">🎙 Запись 3 с → динамик</button>
             <span class="muted" id="asr-status"
                   style="white-space:nowrap;flex:0 0 auto;min-width:104px">не работает</span>
           </div>
           <div class="muted" id="asr-info" style="margin-top:6px;white-space:normal;
                overflow-wrap:anywhere;line-height:1.45;min-height:2.9em"></div>
+          <div class="muted" id="echo-status" style="margin-top:4px"></div>
         </div>
 
         <div class="card" style="min-width:0">
@@ -1379,6 +1382,29 @@ async function asrSetBackend(v) {
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+async function echoTest() {
+  const btn = document.getElementById('echo-btn');
+  const st = document.getElementById('echo-status');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  if (st) st.textContent = 'запись 3 с с микрофона ESP32…';
+  try {
+    const r = await api('/api/assistant/echo', {ms: 3000});
+    if (st) {
+      if (r.ok) {
+        const rec = r.record || {};
+        st.textContent = 'готово: ' + (rec.file || 'запись') + ' · ' +
+          (rec.sec || 3) + ' с · peak=' + (rec.peak ?? '?') +
+          ' rms=' + (rec.rms ?? '?');
+      } else st.textContent = 'ошибка: ' + (r.detail || '?');
+    }
+  } catch (e) {
+    if (st) st.textContent = 'ошибка связи';
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function asrToggle() {

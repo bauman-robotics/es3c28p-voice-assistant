@@ -1845,6 +1845,61 @@ async def api_assistant_state() -> dict:
     return {"ok": True, **st}
 
 
+ECHO_LOCK = asyncio.Lock()
+
+
+class EchoBody(BaseModel):
+    ms: int = 3000
+
+
+@app.post("/api/assistant/echo")
+async def api_assistant_echo(body: EchoBody | None = None) -> dict:
+    """Записать ms с микрофона ESP32, проиграть запись через динамик ESP32
+    и вернуть ассистента в рабочее состояние."""
+    ms = max(500, min(int((body.ms if body else 3000)), 15000))
+    async with ECHO_LOCK:
+        a = await _get_assistant()
+        was_running = bool(a.running)
+        cfg = {
+            "gain": a.gain, "cmds": a.cmds_on, "screen": a.screen,
+            "clipboard": a.clipboard, "phrases": a.phrases_grammar or None,
+            "model": a.model_name, "asr_backend": a.asr_backend,
+            "llm_mode": a.llm_mode, "tts_engine": a.tts_engine,
+        }
+        if was_running:
+            await a.stop(close_screen=False)
+        try:
+            rec = await api_mic_record(MicRecBody(ms=ms, gain=cfg["gain"]))
+            if not rec.get("ok"):
+                return {"ok": False, "detail": rec.get("detail") or "запись не удалась",
+                        "record": rec}
+            port = await pick_port()
+            if not port:
+                return {"ok": False, "detail": "нет порта", "record": rec}
+            path = MIC_DIR / str(rec["file"])
+            x, rate = await asyncio.to_thread(_load_wav, path)
+            async with SPEAKER_LOCK:
+                play = await _play_samples(port, x, rate, str(rec["file"]),
+                                           "echo", "recorded")
+            return {"ok": True, "record": rec, "play": play,
+                    "assistant_restarted": was_running}
+        except HTTPException:
+            raise
+        except Exception as e:                       # noqa: BLE001
+            return {"ok": False, "detail": f"echo: {e}"}
+        finally:
+            if was_running:
+                try:
+                    await a.start(gain=cfg["gain"], cmds=cfg["cmds"],
+                                  screen=cfg["screen"], clipboard=cfg["clipboard"],
+                                  phrases=cfg["phrases"], model=cfg["model"],
+                                  asr_backend=cfg["asr_backend"],
+                                  llm_mode=cfg["llm_mode"],
+                                  tts_engine=cfg["tts_engine"])
+                except Exception as e:               # noqa: BLE001
+                    print(f"[echo] не удалось вернуть ассистента: {e}")
+
+
 @app.get("/api/assistant/models")
 async def api_assistant_models() -> dict:
     """Доступные модели Vosk в data/models (каталоги с am/conf/graph)."""

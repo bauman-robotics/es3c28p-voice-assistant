@@ -225,3 +225,26 @@ pulseview -d saleae-logic16
 Отдельного сервиса захвата/визуализации в нашем супервизоре пока нет;
 супервизор проекта 36 использовался только как пример и из нашей карточки
 убран.
+
+
+### Диагностика PulseView
+
+Для проверки сигналов через API супервизора:
+
+```bash
+# тон на макетной (порт платы может быть другим)
+curl -X POST http://127.0.0.1:8095/api/uart/write -H 'Content-Type: application/json' \
+  -d '{"port":"/dev/ttyACM0","baud":115200,"text":"CMD:tone on 1000 2\n"}'
+
+# снять .sr через Saleae
+curl -X POST http://127.0.0.1:8095/api/logic/capture_saleae -H 'Content-Type: application/json' \
+  -d '{"rate":8000000,"samples":4000,"channels":"4,5,9"}'
+
+# открыть файл в PulseView
+curl -X POST http://127.0.0.1:8095/api/logic/gui/open -H 'Content-Type: application/json' \
+  -d '{"file":"data/logic/i2s_YYYYMMDD_HHMMSS.sr"}'
+
+# скриншот рабочего стола (Flameshot fallback)
+curl -X POST http://127.0.0.1:8095/api/screenshot -H 'Content-Type: application/json' \
+  -d '{"path":"data/screenshots/pulseview_i2s.png"}'
+```

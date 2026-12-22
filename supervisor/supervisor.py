@@ -54,6 +54,9 @@ STM32_WEBUI_PORT = int(os.environ.get("STM32_WEBUI_PORT", "8077"))
 STM32_WEBUI2_PORT = int(os.environ.get("STM32_WEBUI2_PORT", "8079"))
 ESP32_WEBUI_PORT = int(os.environ.get("ESP32_WEBUI_PORT", "8078"))
 PULSEVIEW_START = PROJ / "scripts" / "sh" / "start_pulseview.sh"
+SCREENSHOT_DIR = PROJ / "data" / "screenshots"
+SIGROK_FIRMWARE_DIR = Path(
+    "/home/ypc/projects/36_I2c_T_sensor/i2c-t-sensor/00_supervisor/tools/sigrok-firmware")
 STM32_MIC_DIR = STM32_PROJECT / "data" / "mic"
 REMOTE_MIC_DIR = PROJ / "data" / "stm32_mic"
 
@@ -1228,6 +1231,16 @@ def _pulseview_stop() -> dict:
         if not _pulseview_running():
             break
         time.sleep(0.1)
+    if _pulseview_running():
+        try:
+            subprocess.run(["pkill", "-9", "-x", "pulseview"],
+                           capture_output=True, timeout=5)
+        except Exception:                              # noqa: BLE001
+            pass
+        for _ in range(20):
+            if not _pulseview_running():
+                break
+            time.sleep(0.1)
     return {"ok": not _pulseview_running(), "detail": "PulseView остановлен"}
 
 
@@ -1239,6 +1252,107 @@ def logic_native_gui(action: str) -> dict:
     if action == "status":
         return {"ok": True, "running": _pulseview_running()}
     return {"ok": False, "detail": "start|stop|status"}
+
+
+def logic_gui_open_file(body: dict) -> dict:
+    """Открыть в PulseView сохранённый .sr/.vcd (без захвата с прибора)."""
+    raw = str(body.get("file") or "").strip()
+    if not raw:
+        return {"ok": False, "detail": "нужен file"}
+    path = Path(raw)
+    if not path.is_absolute():
+        path = PROJ / path
+    if not path.is_file():
+        return {"ok": False, "detail": f"нет файла {path}"}
+    _pulseview_stop()
+    env = os.environ.copy()
+    env.setdefault("DISPLAY", ":0")
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    log = open("/tmp/pulseview.log", "ab", buffering=0)
+    try:
+        subprocess.Popen(["pulseview", "-i", str(path)], env=env,
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         start_new_session=True)
+    except Exception as e:                             # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
+    for _ in range(30):
+        if _pulseview_running():
+            return {"ok": True, "file": str(path)}
+        time.sleep(0.1)
+    return {"ok": False, "detail": "PulseView не стартовал"}
+
+
+def logic_capture_saleae(body: dict) -> dict:
+    """Снять .sr через sigrok-cli с Saleae Logic16 (для проверки/сессии PulseView)."""
+    _pulseview_stop()
+    rate = int(body.get("rate") or 8_000_000)
+    samples = int(body.get("samples") or 4000)
+    channels = str(body.get("channels") or "4,5,9")
+    LOGIC_DIR.mkdir(parents=True, exist_ok=True)
+    path = LOGIC_DIR / time.strftime("i2s_%Y%m%d_%H%M%S.sr")
+    env = os.environ.copy()
+    if SIGROK_FIRMWARE_DIR.is_dir():
+        env["SIGROK_FIRMWARE_DIR"] = str(SIGROK_FIRMWARE_DIR)
+    cmd = ["sigrok-cli", "-d", "saleae-logic16",
+           "-c", f"samplerate={rate}", "-C", channels,
+           "--samples", str(samples), "-O", "srzip", "-o", str(path)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env,
+                           timeout=60)
+    except Exception as e:                             # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
+    return {"ok": r.returncode == 0 and path.is_file(),
+            "file": str(path), "rc": r.returncode,
+            "detail": ((r.stdout or "") + (r.stderr or "")).strip()[-1000:]}
+
+
+def host_screenshot(body: dict | None = None) -> dict:
+    """Снимок рабочего стола (PulseView) через GNOME Shell Screenshot D-Bus."""
+    body = body or {}
+    name = time.strftime("screen_%Y%m%d_%H%M%S.png")
+    path = Path(str(body.get("path") or (SCREENSHOT_DIR / name)))
+    if not path.is_absolute():
+        path = PROJ / path
+    path = path.resolve()
+    if PROJ not in path.parents:
+        return {"ok": False, "detail": "путь должен быть внутри проекта"}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    env = os.environ.copy()
+    env.setdefault("DISPLAY", ":0")
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    # GNOME Shell умеет снимать Wayland-экран через D-Bus.
+    try:
+        print_r = subprocess.run(
+            ["gdbus", "call", "--session", "--dest", "org.gnome.Shell.Screenshot",
+             "--object-path", "/org/gnome/Shell/Screenshot", "--method",
+             "org.gnome.Shell.Screenshot.Screenshot", "true", "false", str(path)],
+            capture_output=True, text=True, env=env, timeout=20)
+    except Exception as e:                             # noqa: BLE001
+        print_r = None
+        err = str(e)
+    else:
+        err = ((print_r.stdout or "") + (print_r.stderr or "")).strip()
+    if not path.is_file():
+        # запасной вариант 1
+        try:
+            r2 = subprocess.run(["gnome-screenshot", "-f", str(path)],
+                                capture_output=True, text=True, env=env, timeout=20)
+            err += " | gnome-screenshot: " + ((r2.stdout or "") + (r2.stderr or "")).strip()
+        except Exception as e:                         # noqa: BLE001
+            err += " | gnome-screenshot: " + str(e)
+    if not path.is_file():
+        # запасной вариант 2: Flameshot умеет снимать GNOME/Wayland
+        try:
+            r3 = subprocess.run(["flameshot", "full", "-p", str(path)],
+                                capture_output=True, text=True, env=env, timeout=30)
+            err += " | flameshot: " + ((r3.stdout or "") + (r3.stderr or "")).strip()
+        except Exception as e:                         # noqa: BLE001
+            err += " | flameshot: " + str(e)
+    return {"ok": path.is_file(), "file": str(path), "detail": err[-1000:]}
 
 
 
@@ -2107,6 +2221,9 @@ ROUTES = [
     ("POST", "/api/uart/capture", "{port,sec,baud,reset,delay} — лог UART"),
     ("GET", "/api/logic/status", "логический анализатор: sigrok-cli, прошивка, устройства"),
     ("POST", "/api/logic/gui/{start,stop}", "родное GUI PulseView"),
+    ("POST", "/api/logic/gui/open", "{file} — открыть .sr/.vcd в PulseView"),
+    ("POST", "/api/logic/capture_saleae", "{rate,samples,channels} — .sr для PulseView (Saleae)"),
+    ("POST", "/api/screenshot", "{path?} — снимок экрана в data/screenshots"),
     ("POST", "/api/logic/capture", "{samplerate,samples,channels} — снять цифровые каналы в CSV"),
     ("POST", "/api/uart/write", "{port,text,baud} — записать байты в порт"),
     ("POST", "/api/stm32/mic/record", "{ms,gain} — записать микрофон STM32"),
@@ -2290,8 +2407,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(logic_status())
             elif method == "POST" and path in ("/api/logic/gui/start", "/api/logic/gui/stop"):
                 self._send(logic_native_gui(path.rsplit("/", 1)[-1]))
+            elif method == "POST" and path == "/api/logic/gui/open":
+                self._send(logic_gui_open_file(self._body()))
+            elif method == "POST" and path == "/api/logic/capture_saleae":
+                self._send(logic_capture_saleae(self._body()))
             elif method == "POST" and path == "/api/logic/capture":
                 self._send(logic_capture(self._body()))
+            elif method == "POST" and path == "/api/screenshot":
+                self._send(host_screenshot(self._body()))
             elif method == "POST" and path == "/api/build":
                 self._send(build(self._body()))
             elif method == "POST" and path == "/api/flash":

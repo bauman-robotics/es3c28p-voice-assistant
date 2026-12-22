@@ -123,6 +123,29 @@ SPEAKER_DEFAULTS = PROJ / "data" / "speaker_settings.default.json"
 WINDOW_CFG = PROJ / "data" / "window_settings.json"
 WINDOW_DEFAULTS = PROJ / "data" / "window_settings.default.json"
 SPEAKER_ENGINES = ("piper", "yandex", "silero")
+PLAYBACK_VOLUME_CFG = PROJ / "data" / "playback_volume.json"
+PLAYBACK_VOLUME_DEFAULT = 0.33
+
+
+def _load_playback_volume() -> float:
+    try:
+        d = json.loads(PLAYBACK_VOLUME_CFG.read_text(encoding="utf-8"))
+        v = float(d.get("percent", PLAYBACK_VOLUME_DEFAULT * 100)) / 100.0
+        return max(0.0, min(1.0, v))
+    except Exception:
+        return PLAYBACK_VOLUME_DEFAULT
+
+
+_playback_volume = _load_playback_volume()
+
+
+def _apply_playback_volume(x):
+    """Умножить PCM на громкость ответов (по умолчанию 1/3)."""
+    if _playback_volume >= 0.999:
+        return x
+    import numpy as np
+    return np.clip(x.astype(np.float32) * float(_playback_volume),
+                   -32768, 32767).astype("<i2")
 TTS_DIR = PROJ / "data" / "tts"
 TTS_VOICES = {"piper": "irina", "yandex": "alena", "silero": "xenia"}
 SPEAKER_LOCK = asyncio.Lock()
@@ -327,6 +350,10 @@ class SpeakerPlayBody(BaseModel):
 class SpeakerEngineBody(BaseModel):
     engine: str | None = None
     use_prebuilt: bool | None = None
+
+
+class PlaybackVolumeBody(BaseModel):
+    percent: int
 
 
 class SpeakerToneBody(BaseModel):
@@ -906,7 +933,9 @@ async def _send_audio(port: str, pcm: bytes, rate: int) -> None:
     is_stm = (BOARD == "stm32")
     chunk_bytes = 1024 if is_stm else 4096
     chunks = [pcm[i:i + chunk_bytes] for i in range(0, len(pcm), chunk_bytes)]
-    prebuffer = 0 if is_stm else 7
+    # STM32: два первых чанка (64 мс) заполняют кольцо до старта, дальше
+    # темп; без prebuffer=1 тон/речь прерывались на стыках HTTP-запросов.
+    prebuffer = 1 if is_stm else 7
     for idx, chunk in enumerate(chunks):
         frames = []
         for j in range(0, len(chunk), 1024):
@@ -958,6 +987,7 @@ async def _play_samples(port: str, x, src_rate: int, phrase_id: str,
     if src_rate != board_rate:
         from assistant import resample
         x = resample(x, src_rate, board_rate)
+    x = _apply_playback_volume(x)
     await _send_audio(port, x.astype("<i2").tobytes(), board_rate)
     return {"ok": True, "id": phrase_id, "engine": engine, "source": source,
             "rate": board_rate, "samples": len(x),
@@ -1513,6 +1543,7 @@ async def api_speaker_tone(body: SpeakerToneBody) -> dict:
     n = int(rate * sec)
     t = np.arange(n, dtype=np.float64) / rate
     x = (amp * 32767.0 * np.sin(2.0 * np.pi * freq * t)).astype("<i2")
+    x = _apply_playback_volume(x)
     async with SPEAKER_LOCK:
         await _send_audio(port, x.tobytes(), rate)
     return {"ok": True, "rate": rate, "freq": freq, "sec": sec,
@@ -2516,6 +2547,26 @@ async def api_es_tone(body: EsToneBody) -> dict:
     r = await sup("POST", "/api/uart/write",
                   {"port": port, "baud": BAUD, "text": text}, timeout=10)
     return {"ok": bool(r.get("ok")), "sent": text.strip()}
+
+
+@app.get("/api/assistant/volume")
+async def api_assistant_volume() -> dict:
+    return {"ok": True, "percent": int(round(_playback_volume * 100))}
+
+
+@app.post("/api/assistant/volume")
+async def api_assistant_volume_set(body: PlaybackVolumeBody) -> dict:
+    global _playback_volume
+    pct = max(0, min(100, int(body.percent)))
+    _playback_volume = pct / 100.0
+    try:
+        PLAYBACK_VOLUME_CFG.parent.mkdir(parents=True, exist_ok=True)
+        PLAYBACK_VOLUME_CFG.write_text(
+            json.dumps({"percent": pct}, ensure_ascii=False, indent=1),
+            encoding="utf-8")
+    except Exception:
+        pass
+    return {"ok": True, "percent": pct}
 
 
 @app.post("/api/assistant/gain")

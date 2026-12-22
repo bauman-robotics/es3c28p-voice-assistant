@@ -104,9 +104,9 @@
       <div class="actions">
         <button id="start-logic" onclick="service('logic','start')">▶ Запустить сервис</button>
         <button id="stop-logic" class="ghost" onclick="service('logic','stop')">■ Остановить</button>
-        <button id="open-logic" class="btn ghost" onclick="openWindow('logic')">↗ Открыть GUI анализатора</button>
+        <button id="open-logic" class="btn ghost" onclick="openLogicGui()">↗ Открыть PulseView</button>
       </div>
-      <p class="muted" style="margin:8px 0 0">Родное окно 03_gui-log_analyzer · :8098; сервис захвата :8097 (Saleae/DSLogic).</p>
+      <p class="muted" style="margin:8px 0 0">Родное GUI PulseView (sigrok); сервис захвата :8097 (Saleae/DSLogic).</p>
     </div>
     <div class="board" id="card-stm32_old">
       <h3>STM32F411 — второе окно</h3>
@@ -154,9 +154,9 @@ function rows(key, svc) {
     '<div><span class="k">' + (isLogic ? 'сервис :8097' : 'supervisor') + '</span><span>' + sup + '</span></div>' +
     '<div><span class="k">' + (isLogic ? 'GUI :8098' : 'веб-интерфейс') + '</span><span>' + web + '</span></div>' +
     '<div><span class="k">окно</span><span><code>' + svc.url + '</code></span></div>';
-  $('start-' + key).disabled = isLogic ? (svc.supervisor && svc.webui) : (!svc.present || svc.running);
+  $('start-' + key).disabled = isLogic ? svc.supervisor : (!svc.present || svc.running);
   $('stop-' + key).disabled = !svc.running && !svc.supervisor && !svc.webui;
-  $('open-' + key).disabled = isLogic ? !svc.webui : !svc.running;
+  $('open-' + key).disabled = isLogic ? false : !svc.running;
 }
 async function refreshServices() {
   try {
@@ -243,6 +243,16 @@ async function service(board, action) {
 function openWindow(board) {
   const svc = SVC[board];
   if (svc && svc.url) window.open(svc.url, '_blank', 'noopener');
+}
+async function openLogicGui() {
+  try {
+    const r = await api('/api/logic/gui/start', {});
+    $('message').textContent = r.ok ? (r.detail || 'PulseView запущен') :
+      ('PulseView: ' + (r.detail || 'ошибка'));
+    refreshServices();
+  } catch (e) {
+    $('message').textContent = 'PulseView: ошибка связи';
+  }
 }
 async function refreshAll() {
   await refreshStatus();

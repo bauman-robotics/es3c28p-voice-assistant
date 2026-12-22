@@ -58,6 +58,7 @@ LOGIC_PROJECT = Path(os.environ.get(
     "LOGIC_PROJECT", "/home/ypc/projects/36_I2c_T_sensor/i2c-t-sensor"))
 LOGIC_SUP_URL = os.environ.get("LOGIC_SUP_URL", "http://127.0.0.1:8097")
 LOGIC_GUI_URL = os.environ.get("LOGIC_GUI_URL", "http://127.0.0.1:8098")
+PULSEVIEW_START = PROJ / "scripts" / "sh" / "start_pulseview.sh"
 STM32_MIC_DIR = STM32_PROJECT / "data" / "mic"
 REMOTE_MIC_DIR = PROJ / "data" / "stm32_mic"
 
@@ -1054,12 +1055,12 @@ def board_services_status() -> dict:
                 "legacy": True,
             },
             "logic": {
-                "present": True, "device": "8097/8098",
+                "present": True, "device": "8097",
                 "supervisor": _service_get(f"{LOGIC_SUP_URL}/api/ping"),
-                "webui": _service_get(f"{LOGIC_GUI_URL}/api/status"),
+                "webui": _pulseview_running(),
                 "running": (_service_get(f"{LOGIC_SUP_URL}/api/ping") or
-                            _service_get(f"{LOGIC_GUI_URL}/api/status")),
-                "url": f"{LOGIC_GUI_URL}/",
+                            _pulseview_running()),
+                "url": "PulseView",
             },
         },
     }
@@ -1238,14 +1239,62 @@ def _logic_gui(action: str) -> dict:
         return {"ok": False, "detail": str(e)}
 
 
+def _pulseview_running() -> bool:
+    try:
+        return subprocess.run(["pgrep", "-x", "pulseview"],
+                              capture_output=True, timeout=3).returncode == 0
+    except Exception:                                  # noqa: BLE001
+        return False
+
+
+def _pulseview_start() -> dict:
+    if not PULSEVIEW_START.is_file():
+        return {"ok": False, "detail": f"нет {PULSEVIEW_START}"}
+    try:
+        r = subprocess.run(["bash", str(PULSEVIEW_START)], capture_output=True,
+                           text=True, timeout=20)
+    except Exception as e:                             # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
+    return {"ok": r.returncode == 0,
+            "detail": ((r.stdout or "") + (r.stderr or "")).strip()[-500:]}
+
+
+def _pulseview_stop() -> dict:
+    try:
+        subprocess.run(["pkill", "-x", "pulseview"], capture_output=True,
+                       timeout=5)
+    except Exception as e:                             # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
+    for _ in range(20):
+        if not _pulseview_running():
+            break
+        time.sleep(0.1)
+    return {"ok": not _pulseview_running(), "detail": "PulseView остановлен"}
+
+
+def logic_native_gui(action: str) -> dict:
+    if action == "start":
+        return _pulseview_start()
+    if action == "stop":
+        return _pulseview_stop()
+    if action == "status":
+        return {"ok": True, "running": _pulseview_running()}
+    return {"ok": False, "detail": "start|stop|status"}
+
+
 def logic_service_control(action: str) -> dict:
-    """Запуск/остановка нативного лог-анализатора: supervisor 8097 + GUI 8098."""
+    """Сервис захвата :8097; родное GUI PulseView управляется отдельно."""
     if action not in ("start", "stop", "restart"):
         return {"ok": False, "detail": f"неизвестное действие logic/{action}"}
     if action in ("stop", "restart"):
         if _service_get(f"{LOGIC_SUP_URL}/api/ping"):
-            _logic_gui("stop")
-            # штатно гасим сервис :8097; при restart ниже поднимем снова
+            # погасить старое окно температуры, если оно запущено
+            if _service_get(f"{LOGIC_GUI_URL}/api/status"):
+                try:
+                    _http_json(f"{LOGIC_SUP_URL}/api/gui/log_analyzer/stop",
+                               "POST", {}, timeout=30)
+                except Exception:                        # noqa: BLE001
+                    pass
             try:
                 _http_json(f"{LOGIC_SUP_URL}/api/shutdown", "POST", {}, timeout=10)
             except Exception:                            # noqa: BLE001
@@ -1254,28 +1303,21 @@ def logic_service_control(action: str) -> dict:
                 if not _service_get(f"{LOGIC_SUP_URL}/api/ping"):
                     break
                 time.sleep(0.2)
+        _pulseview_stop()
         if action == "stop":
-            return {"ok": True, "detail": "лог-анализатор остановлен",
+            return {"ok": True, "detail": "сервис лог-анализатора остановлен",
                     "action": action, "services": board_services_status()}
     if action in ("start", "restart"):
-        sup_up = _service_get(f"{LOGIC_SUP_URL}/api/ping")
-        if not sup_up:
-            # :8097 не запущен — поднимаем весь проект 36 (supervisor + GUI)
-            r = _run_logic_script("03_gui-log_analyzer/scripts/5_start_all.sh",
+        if not _service_get(f"{LOGIC_SUP_URL}/api/ping"):
+            r = _run_logic_script("00_supervisor/scripts/1_supervisor_start.sh",
                                   timeout=180)
             if not r.get("ok"):
                 return {**r, "action": action, "services": board_services_status()}
-        else:
-            # сервис уже жив: управляем только родным GUI через :8097
-            r = _logic_gui("start")
-            if not r.get("ok"):
-                return {**r, "action": action, "services": board_services_status()}
         for _ in range(40):
-            if _service_get(f"{LOGIC_SUP_URL}/api/ping") and \
-               _service_get(f"{LOGIC_GUI_URL}/api/status"):
+            if _service_get(f"{LOGIC_SUP_URL}/api/ping"):
                 break
             time.sleep(0.2)
-    return {"ok": True, "detail": "лог-анализатор запущен",
+    return {"ok": True, "detail": "сервис лог-анализатора запущен",
             "action": action, "services": board_services_status()}
 
 def _set_webui_port(webui_port: int, dev: str) -> bool:
@@ -1733,8 +1775,7 @@ def logic_status() -> dict:
                      else "нужен sigrok-cli или портативный tools/sigrok/run.sh"),
             "service": {
                 "supervisor": _service_get(f"{LOGIC_SUP_URL}/api/ping"),
-                "gui": _service_get(f"{LOGIC_GUI_URL}/api/status"),
-                "url": f"{LOGIC_GUI_URL}/",
+                "pulseview": _pulseview_running(),
             }}
 
 
@@ -1791,6 +1832,9 @@ def logic_service_capture(body: dict) -> dict:
                 time.sleep(0.1)
         except Exception:                              # noqa: BLE001
             pass
+    pulse_was = _pulseview_running()
+    if pulse_was:
+        _pulseview_stop()
     r = {"ok": False, "detail": "лог-анализатор не ответил"}
     try:
         for attempt in range(60):
@@ -1808,14 +1852,10 @@ def logic_service_capture(body: dict) -> dict:
                 continue
             break
     finally:
-        if gui_was:
-            try:
-                _http_json(f"{LOGIC_SUP_URL}/api/gui/log_analyzer/start", "POST",
-                           {}, timeout=60)
-            except Exception:                          # noqa: BLE001
-                pass
+        if pulse_was:
+            _pulseview_start()
     if isinstance(r, dict):
-        r = {**r, "gui_restarted": bool(gui_was)}
+        r = {**r, "pulseview_restarted": bool(pulse_was)}
     return r
 
 
@@ -2205,6 +2245,7 @@ ROUTES = [
     ("POST", "/api/uart/capture", "{port,sec,baud,reset,delay} — лог UART"),
     ("GET", "/api/logic/status", "логический анализатор: sigrok-cli, прошивка, устройства"),
     ("GET", "/api/logic/devices", "приборы нативного лог-анализатора :8097"),
+    ("POST", "/api/logic/gui/{start,stop}", "родное GUI PulseView"),
     ("POST", "/api/logic/capture", "{sec,rate,channels,decode} — захват через нативный :8097"),
     ("POST", "/api/services/logic/{start,stop,restart}", "сервис лог-анализатора :8097 + GUI :8098"),
     ("POST", "/api/uart/write", "{port,text,baud} — записать байты в порт"),
@@ -2389,6 +2430,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(logic_status())
             elif method == "GET" and path == "/api/logic/devices":
                 self._send(logic_service_devices())
+            elif method == "POST" and path in ("/api/logic/gui/start", "/api/logic/gui/stop"):
+                self._send(logic_native_gui(path.rsplit("/", 1)[-1]))
             elif method == "POST" and path == "/api/logic/capture":
                 self._send(logic_service_capture(self._body()))
             elif method == "POST" and path == "/api/build":

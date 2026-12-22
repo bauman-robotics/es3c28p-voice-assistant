@@ -212,10 +212,22 @@ INMP441. Оно выводится в шапке окна и в таблице �
 В супервизоре :8095 есть карточка **«Лог-анализатор»**:
 
 - сервис захвата :8097 (проект 36, Saleae Logic16/DSLogic);
-- родное окно `03_gui-log_analyzer` :8098;
-- кнопки запуска/остановки и открытия GUI.
+- родное GUI лог-анализатора — **PulseView** (sigrok), кнопка «Открыть PulseView»;
+- кнопки запуска/остановки сервиса и открытия PulseView.
+
+`03_gui-log_analyzer` :8098 — это отдельное окно **измерения температуры**,
+а не универсальное окно лог-анализатора.
 
 API: `POST /api/services/logic/{start,stop,restart}`,
-`GET /api/logic/devices`, `POST /api/logic/capture`.
-Захват идёт через нативный :8097; на время захвата GUI временно
+`GET /api/logic/devices`, `POST /api/logic/capture`,
+`POST /api/logic/gui/{start,stop}`.
+Захват идёт через нативный :8097; на время захвата PulseView временно
 останавливается, затем поднимается обратно.
+
+Скрипт ручного запуска PulseView:
+
+```bash
+./scripts/sh/start_pulseview.sh
+# или вручную
+pulseview -d saleae-logic16
+```

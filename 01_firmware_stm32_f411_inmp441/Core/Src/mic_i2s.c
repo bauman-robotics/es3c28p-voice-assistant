@@ -484,28 +484,36 @@ static uint16_t mic_extract(const uint32_t *buf, uint16_t words, int16_t *out, u
 static uint16_t mic_poll_left(int16_t *out, uint16_t n)
 {
 #if defined(BOARD_ES8311_32B)
-    /* 32-битный слот: кадр = [L_MSB][L_LSB][R_MSB][R_LSB], 16-битные слова.
-     * Берём только старшее слово левого канала (INMP441, L/R=GND). */
+    /* 32-битный слот I2S3ext: кадр = [L_MSB][L_LSB][R_MSB][R_LSB] 16-битных
+     * слов. CHSIDE на ext в этом режиме ненадёжен; ищем фазу по нулевому
+     * правому каналу (INMP441 L/R=GND), как в DMA-варианте INMP441. */
     SPI_TypeDef *ext = I2SxEXT(SPI3);
     CLEAR_BIT(ext->CR2, SPI_CR2_RXDMAEN);
-    uint16_t got = 0;
+    uint16_t want_words = (uint16_t)(n * 4U);
+    uint16_t got_words = 0;
     uint32_t guard = 0;
-    static uint8_t in_left;
-    static uint8_t half;
-    while (got < n && guard < 4000000U) {
+    uint16_t *ew = (uint16_t *)mic_rx32;   /* 512 слов, используем 256 */
+    if (want_words > 512U) want_words = 512U;
+    while (got_words < want_words && guard < 4000000U) {
         guard++;
-        if (ext->SR & SPI_SR_RXNE) {
-            uint16_t w = ext->DR;
-            int left = ((ext->SR & SPI_SR_CHSIDE) == 0);
-            if (left) {
-                if (!in_left) { in_left = 1; half = 0; }
-                if (half == 0) out[got++] = mic_apply_gain((int16_t)w);
-                half ^= 1;
-            } else {
-                in_left = 0;
-                half = 0;
-            }
+        if (ext->SR & SPI_SR_RXNE) ew[got_words++] = (uint16_t)ext->DR;
+    }
+    if (got_words < 4U) return 0;
+    uint8_t best = 0;
+    uint16_t best_score = 0;
+    for (uint8_t p = 0; p < 4; p++) {
+        uint16_t score = 0;
+        for (uint16_t i = p; (uint16_t)(i + 3U) < got_words; i += 4U) {
+            int16_t a = (int16_t)ew[i];
+            int16_t b = (int16_t)ew[i + 2U];
+            int16_t c = (int16_t)ew[i + 3U];
+            if (b == 0 && c == 0) score += (a != 0) ? 2 : 1;
         }
+        if (score > best_score) { best_score = score; best = p; }
+    }
+    uint16_t got = 0;
+    for (uint16_t i = best; (uint16_t)(i + 3U) < got_words && got < n; i += 4U) {
+        out[got++] = mic_apply_gain((int16_t)ew[i]);
     }
     return got;
 #elif defined(BOARD_VARIANT_ES8311)

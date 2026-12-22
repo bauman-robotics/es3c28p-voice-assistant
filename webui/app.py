@@ -1365,6 +1365,11 @@ class AudioPlayer:
                     if n <= 0:
                         continue
                     samples = np.frombuffer(raw[:n * 2], dtype="<i2")
+                    # Для STM32 громкость ответов (assistant) — единый регулятор:
+                    # файловый плеер тоже должен масштабироваться на хосте,
+                    # иначе слайдер «Громкость» его не меняет.
+                    if BOARD == "stm32":
+                        samples = _apply_playback_volume(samples)
                     frames = []
                     for j in range(0, n, 512):
                         frames.append(_audio_frame(

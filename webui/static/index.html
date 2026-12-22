@@ -2512,17 +2512,25 @@ function spkSyncPrebuilt(v) {
 }
 
 let spkBoardLabel = 'плате';
+let spkIsStm = false;
 
 async function spkLoadSettings() {
   try {
     const s = await api('/api/state', null, 'GET');
-    spkBoardLabel = (s && s.board === 'stm32') ? 'STM32' : 'ESP32';
+    spkIsStm = !!(s && s.board === 'stm32');
+    spkBoardLabel = spkIsStm ? 'STM32' : 'ESP32';
     const bp = document.getElementById('spk-audio-play');
     if (bp) bp.textContent = '▶ Воспроизвести на ' + spkBoardLabel;
   } catch (e) {}
   try {
-    const r = await api('/api/audio/settings', null, 'GET');
-    if (r.ok) { spkVolume = r.volume ?? 70; spkSetVolUi(spkVolume); }
+    if (spkIsStm) {
+      // У STM32 одна громкость: assistant (хост), master в прошивке = 100 %.
+      const a = await api('/api/assistant/volume', null, 'GET');
+      if (a.ok) { spkVolume = a.percent ?? 70; spkSetVolUi(spkVolume); }
+    } else {
+      const r = await api('/api/audio/settings', null, 'GET');
+      if (r.ok) { spkVolume = r.volume ?? 70; spkSetVolUi(spkVolume); }
+    }
   } catch (e) {}
   try {
     const e = await api('/api/speaker/settings', null, 'GET');
@@ -2552,9 +2560,15 @@ async function spkSetPrebuilt(v) {
 
 async function spkSetVolume(v) {
   try {
-    const r = await api('/api/audio/settings', {volume: v});
-    if (r.ok) { spkVolume = r.volume; spkSetVolUi(spkVolume); }
-    else {
+    let r;
+    if (spkIsStm) {
+      r = await api('/api/assistant/volume', {percent: v});
+      if (r.ok) { spkVolume = r.percent; spkSetVolUi(spkVolume); }
+    } else {
+      r = await api('/api/audio/settings', {volume: v});
+      if (r.ok) { spkVolume = r.volume; spkSetVolUi(spkVolume); }
+    }
+    if (!r.ok) {
       const st = document.getElementById('spk-vol-state');
       if (st) st.textContent = 'ошибка: ' + (r.detail || '?');
     }
@@ -2746,7 +2760,7 @@ async function spkTone() {
       // У STM32 нет CMD:sine (это команда ESP32). Используем штатный
       // внутренний тон платы: он не зависит от темпа USB-потока и не
       // прерывается при недоборе аудио-кольца.
-      const r = await api('/api/cmd', {text: 'CMD:tone on 1000 10'});
+      const r = await api('/api/cmd', {text: 'CMD:tone on 1000 ' + Math.round(spkVolume)});
       if (st) st.textContent = r.ok ? 'синус 1 кГц включён на плате' : ('ошибка: ' + (r.detail || '?'));
     } else {
       const r = await api('/api/cmd', {text: 'CMD:sine 1000 2000'});

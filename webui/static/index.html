@@ -513,7 +513,10 @@
           <button class="ghost" onclick="esPreset('v3')">Вариант 3: PGA12, HPF 0x6A</button>
         </div>
         <pre id="es-regs-state" style="white-space:pre-wrap;font-size:12px;background:#f7f7f7;padding:8px;border:1px solid #ddd;min-height:80px"></pre>
-        <div class="row"><button class="ghost" onclick="esRefresh()">Прочитать регистры</button></div>
+        <div class="row">
+          <button class="ghost" onclick="esRefresh()">Прочитать регистры</button>
+          <button class="ghost" onclick="esTone()" title="Короткий синус 1 кГц в DAC ES8311/NS4150B">Тест динамика 1 кГц</button>
+        </div>
       </div>
     </div>
   </section>
@@ -1008,6 +1011,11 @@ async function esWriteReg() {
                       '=0x' + val.toString(16).toUpperCase().padStart(2,'0') + ' записан')
                    : ('ошибка: ' + (r.detail || '?')));
   if (r.ok) esRefresh();
+}
+async function esTone() {
+  esSetStatus('тест динамика 1 кГц…');
+  const r = await api('/api/cmd', {text: 'CMD:tone 1000 500'});
+  esSetStatus(r.ok ? 'тон отправлен на плату' : ('ошибка: ' + (r.detail || '?')));
 }
 async function esReadReg() {
   const reg = esParseInt($('es-reg-addr').value);

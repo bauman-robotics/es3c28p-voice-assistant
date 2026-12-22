@@ -212,6 +212,12 @@ static void handle_cmd(const char *cmd)
         }
         return;
     }
+    if (strncmp(cmd, "tone", 4) == 0) {
+        int freq = 1000, ms = 500;
+        if (sscanf(cmd + 4, "%d %d", &freq, &ms) < 1) { freq = 1000; ms = 500; }
+        MIC_PlayTone(freq, ms);
+        return;
+    }
     if (strcmp(cmd, "info") == 0) {
         char b[256];
         int n = snprintf(b, sizeof(b),

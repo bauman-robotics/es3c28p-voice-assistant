@@ -674,6 +674,31 @@ void MIC_ClockOnly(int on)
 
 void MIC_Run(int on) { mic_run = on ? 1 : 0; MIC_ClockOnly(on); }
 int  MIC_RunActive(void) { return mic_run && mic_ready; }
+
+void MIC_PlayTone(int freq, int ms)
+{
+#if defined(BOARD_VARIANT_ES8311)
+    if (!mic_ready) { chat_send("[TONE] MIC не готов"); return; }
+    if (freq < 50) freq = 50;
+    if (freq > 7000) freq = 7000;
+    if (ms < 50) ms = 50;
+    if (ms > 5000) ms = 5000;
+    int was = mic_run;
+    if (!mic_run) MIC_Run(1);
+    /* TX DMA circular 512 слов; 16 кГц 16-бит. */
+    for (int i = 0; i < (int)(sizeof(mic_tx) / sizeof(mic_tx[0])); i++) {
+        float ph = 2.0f * 3.14159265f * (float)freq * (float)i / 16000.0f;
+        mic_tx[i] = (uint16_t)(int16_t)(sinf(ph) * 7000.0f);
+    }
+    HAL_Delay((uint32_t)ms);
+    memset(mic_tx, 0, sizeof(mic_tx));
+    if (!was) MIC_Run(0);
+    chat_send("[TONE] тест динамика завершён");
+#else
+    (void)freq; (void)ms;
+    chat_send("[TONE] только для варианта es8311");
+#endif
+}
 /* ---------- отдача готовой половины хосту ----------
  * Вызывается из главного цикла (main.c), НЕ из прерывания: в ISR только
  * флаг. Половина = MIC_HALF_SAMPLES отсчётов; каждый уходит одной строкой

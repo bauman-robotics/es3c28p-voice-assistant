@@ -1217,6 +1217,10 @@ def _run_logic_script(name: str, args: list[str] | None = None,
     if not script.is_file():
         return {"ok": False, "detail": f"нет {script}"}
     env = os.environ.copy()
+    # Скрипты проекта 36 по умолчанию используют SUP_PORT=8097. Наследуемый
+    # SUP_PORT (например, 8095 после restart_supervisor) подменял бы порт
+    # захвата нашим супервизором — поэтому задаём явно.
+    env["SUP_PORT"] = "8097"
     env["PORT"] = "8098"          # окно 03_gui-log_analyzer
     try:
         r = subprocess.run(["bash", str(script)] + (args or []),
@@ -1317,6 +1321,14 @@ def logic_service_control(action: str) -> dict:
             if _service_get(f"{LOGIC_SUP_URL}/api/ping"):
                 break
             time.sleep(0.2)
+        # Проект 36 при старте сам поднимает окно температуры :8098; оно нам
+        # не нужно и держит USB-анализатор — сразу гасим его.
+        if _service_get(f"{LOGIC_GUI_URL}/api/status"):
+            try:
+                _http_json(f"{LOGIC_SUP_URL}/api/gui/log_analyzer/stop",
+                           "POST", {}, timeout=30)
+            except Exception:                            # noqa: BLE001
+                pass
     return {"ok": True, "detail": "сервис лог-анализатора запущен",
             "action": action, "services": board_services_status()}
 

@@ -235,7 +235,10 @@ static void handle_cmd(const char *cmd)
         return;
     }
     if (strcmp(cmd, "audioparams") == 0) {
-        chat_send("[AUDIO] rate=16000 notch=0 vol=70");
+        char b[80];
+        int n = snprintf(b, sizeof(b), "[AUDIO] rate=%d notch=0 vol=70\r\n",
+                         BOARD_SAMPLE_RATE);
+        if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
         return;
     }
     if (strcmp(cmd, "info") == 0) {

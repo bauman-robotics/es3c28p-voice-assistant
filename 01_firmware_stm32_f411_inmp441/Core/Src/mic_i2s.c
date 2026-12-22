@@ -718,8 +718,8 @@ void MIC_AudioBegin(int rate, int channels, int bits)
 {
 #if defined(BOARD_VARIANT_ES8311)
     if (!mic_ready) { chat_send("[AUDIO] MIC не готов"); return; }
-    if (rate != 16000 || channels != 1 || bits != 16) {
-        chat_send("[AUDIO] поддерживается только 16000/1/16");
+    if ((rate != 16000 && rate != 16740) || channels != 1 || bits != 16) {
+        chat_send("[AUDIO] поддерживается только 16000/16740/1/16");
         return;
     }
     mic_tone_on = 0;

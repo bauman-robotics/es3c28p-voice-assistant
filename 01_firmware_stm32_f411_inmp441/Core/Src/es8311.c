@@ -205,6 +205,8 @@ int ES8311_Init(void)
     err |= rd(0x31, &reg);
     reg &= (uint8_t)~0x60;
     err |= wr(0x31, reg);                  /* unmute DAC */
+    /* DAC_VOLUME по умолчанию 0x00 = -95.5 дБ (фактически тишина!). */
+    err |= wr(0x32, 0xBF);                 /* 0 дБ */
 
     /* Вариант 3: baseline HPF + сниженный PGA.
      * 0x1B=0x0A, 0x1C=0x6A — как в начальном варианте;

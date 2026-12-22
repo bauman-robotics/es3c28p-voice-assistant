@@ -76,8 +76,12 @@ int  MIC_StreamActive(void);
  * Усиление и разбор кадра те же, что для CMD:mic. Возвращает число отсчётов. */
 uint16_t MIC_GetWaveform(int16_t *out, uint16_t n);
 
-/* Короткий тест динамика: синус в DAC ES8311/NS4150B (CMD:tone freq ms).
- * Только для VARIANT=es8311; для INMP441 возвращает сообщение. */
+/* Тест динамика: синус в DAC ES8311/NS4150B.
+ * CMD:tone on [freq] [vol%], CMD:tone off, CMD:tonevol N. */
+void MIC_ToneOn(int freq, int vol_pct);
+void MIC_ToneOff(void);
+void MIC_ToneSetVol(int vol_pct);
+/* Совместимость: короткий тон на ms. */
 void MIC_PlayTone(int freq, int ms);
 
 /* Прямая проверка лампы на плате (CMD:led 0|1). */

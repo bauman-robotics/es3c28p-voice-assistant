@@ -747,6 +747,12 @@ class EsGainBody(BaseModel):
     gain: int
 
 
+class EsToneBody(BaseModel):
+    on: bool | None = None
+    freq: int = 1000
+    vol: int | None = None
+
+
 def _parse_mic_line(text: str) -> dict | None:
     """Разобрать строку CMD:mic: пик, dBFS, AC rms, размах."""
     m = re.search(r"пик=(\d+) \((-?[\d.]+) dBFS\) \| AC rms=([\d.]+) \| размах=(\d+)",
@@ -2487,6 +2493,28 @@ async def api_es_gain(body: EsGainBody) -> dict:
                        "text": f"CMD:micgain {g}\n"}, timeout=10)
         applied = bool(r.get("ok"))
     return {"ok": True, "gain": g, "applied": applied}
+
+
+@app.post("/api/es/tone")
+async def api_es_tone(body: EsToneBody) -> dict:
+    _es_require_stm()
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта STM32")
+    if body.on is True:
+        freq = max(50, min(int(body.freq), 7000))
+        vol = body.vol if body.vol is not None else 25
+        text = (f"CMD:tone on {freq} {max(0, min(int(vol), 100))}\n"
+                f"CMD:tonevol {max(0, min(int(vol), 100))}\n")
+    elif body.on is False:
+        text = "CMD:tone off\n"
+    elif body.vol is not None:
+        text = f"CMD:tonevol {max(0, min(int(body.vol), 100))}\n"
+    else:
+        raise HTTPException(400, "нужно on=true/false или vol")
+    r = await sup("POST", "/api/uart/write",
+                  {"port": port, "baud": BAUD, "text": text}, timeout=10)
+    return {"ok": bool(r.get("ok")), "sent": text.strip()}
 
 
 @app.post("/api/assistant/gain")

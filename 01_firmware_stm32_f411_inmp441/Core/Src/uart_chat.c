@@ -212,9 +212,25 @@ static void handle_cmd(const char *cmd)
         }
         return;
     }
+    if (strncmp(cmd, "tonevol", 7) == 0) {
+        MIC_ToneSetVol(atoi(cmd + 7));
+        return;
+    }
     if (strncmp(cmd, "tone", 4) == 0) {
+        const char *a = cmd + 4;
+        while (*a == ' ') a++;
+        if (strncmp(a, "off", 3) == 0) {
+            MIC_ToneOff();
+            return;
+        }
+        if (strncmp(a, "on", 2) == 0) {
+            int freq = 1000, vol = 0;
+            if (sscanf(a + 2, "%d %d", &freq, &vol) < 1) freq = 1000;
+            MIC_ToneOn(freq, vol > 0 ? vol : -1);
+            return;
+        }
         int freq = 1000, ms = 500;
-        if (sscanf(cmd + 4, "%d %d", &freq, &ms) < 1) { freq = 1000; ms = 500; }
+        if (sscanf(a, "%d %d", &freq, &ms) < 1) { freq = 1000; ms = 500; }
         MIC_PlayTone(freq, ms);
         return;
     }

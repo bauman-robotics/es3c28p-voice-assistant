@@ -485,6 +485,13 @@
           </label>
           <button onclick="esApplyGain()">Записать усиление</button>
         </div>
+        <div class="row">
+          <label>Тон: частота <input id="es-tone-freq" type="number" value="1000" min="50" max="7000" style="width:80px"></label>
+          <label>Громкость <input id="es-tone-vol" type="range" min="0" max="100" value="25" style="vertical-align:middle" oninput="$('es-tone-vol-val').textContent=this.value+'%'; esToneVolume();"></label>
+          <span class="muted" id="es-tone-vol-val">25%</span>
+          <button onclick="esToneOn()">Включить тон</button>
+          <button class="ghost" onclick="esToneOff()">Выключить тон</button>
+        </div>
         <div class="row"><span class="muted" id="es-status">…</span></div>
         <p class="muted">x16/x32/x64 могут перегрузить ES8311; следи за клиппингом.
           PGA снижен до 12 дБ в текущем варианте 3.</p>
@@ -515,7 +522,6 @@
         <pre id="es-regs-state" style="white-space:pre-wrap;font-size:12px;background:#f7f7f7;padding:8px;border:1px solid #ddd;min-height:80px"></pre>
         <div class="row">
           <button class="ghost" onclick="esRefresh()">Прочитать регистры</button>
-          <button class="ghost" onclick="esTone()" title="Короткий синус 1 кГц в DAC ES8311/NS4150B">Тест динамика 1 кГц</button>
         </div>
       </div>
     </div>
@@ -1012,10 +1018,23 @@ async function esWriteReg() {
                    : ('ошибка: ' + (r.detail || '?')));
   if (r.ok) esRefresh();
 }
-async function esTone() {
-  esSetStatus('тест динамика 1 кГц…');
-  const r = await api('/api/cmd', {text: 'CMD:tone 1000 500'});
-  esSetStatus(r.ok ? 'тон отправлен на плату' : ('ошибка: ' + (r.detail || '?')));
+async function esToneOn() {
+  const freq = Number($('es-tone-freq').value || 1000);
+  const vol = Number($('es-tone-vol').value || 25);
+  const r = await api('/api/es/tone', {on: true, freq, vol});
+  esSetStatus(r.ok ? ('тон ' + freq + ' Гц, ' + vol + '%') : ('ошибка: ' + (r.detail || '?')));
+}
+async function esToneOff() {
+  const r = await api('/api/es/tone', {on: false});
+  esSetStatus(r.ok ? 'тон выключен' : ('ошибка: ' + (r.detail || '?')));
+}
+let _esToneTimer = null;
+function esToneVolume() {
+  clearTimeout(_esToneTimer);
+  _esToneTimer = setTimeout(async () => {
+    const vol = Number($('es-tone-vol').value || 0);
+    await api('/api/es/tone', {vol});
+  }, 150);
 }
 async function esReadReg() {
   const reg = esParseInt($('es-reg-addr').value);

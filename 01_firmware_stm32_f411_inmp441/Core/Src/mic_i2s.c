@@ -560,6 +560,10 @@ void MIC_PollCapture(void)
  * CK/WS у мастера идут только во время обмена, поэтому держим обмен
  * циклическим DMA: такт не останавливается, CPU свободен. */
 static volatile int mic_run;
+static int mic_tone_on;
+static int mic_tone_freq = 1000;
+static int mic_tone_vol = 25;      /* 0..100 %, амплитуда синуса */
+static int mic_tone_owned;         /* тон сам запустил такт */
 
 /* Лампа на плате (PC13, горит при низком уровне):
  *   ровно горит        — такт I2S идёт, поток выключен;
@@ -665,6 +669,9 @@ void MIC_ClockOnly(int on)
         __HAL_I2SEXT_DISABLE(&hi2s3);
         __HAL_I2S_DISABLE(&hi2s3);         /* такт BCLK/WS выключаем совсем */
         mic_dma_running = 0;
+        mic_tone_on = 0;
+        mic_tone_owned = 0;
+        memset(mic_tx, 0, sizeof(mic_tx));
         mic_led(0);                        /* такта нет — лампа погашена */
         mic_stream_on = 0;
         mic_half_ready = 0;
@@ -675,29 +682,75 @@ void MIC_ClockOnly(int on)
 void MIC_Run(int on) { mic_run = on ? 1 : 0; MIC_ClockOnly(on); }
 int  MIC_RunActive(void) { return mic_run && mic_ready; }
 
-void MIC_PlayTone(int freq, int ms)
+static void mic_tone_fill(void)
+{
+    if (!mic_tone_on) {
+        memset(mic_tx, 0, sizeof(mic_tx));
+        return;
+    }
+    int amp = mic_tone_vol * 327;
+    if (amp < 0) amp = 0;
+    if (amp > 32767) amp = 32767;
+    for (int i = 0; i < (int)(sizeof(mic_tx) / sizeof(mic_tx[0])); i++) {
+        float ph = 2.0f * 3.14159265f * (float)mic_tone_freq
+                   * (float)i / 16000.0f;
+        mic_tx[i] = (uint16_t)(int16_t)(sinf(ph) * (float)amp);
+    }
+}
+
+void MIC_ToneOn(int freq, int vol_pct)
 {
 #if defined(BOARD_VARIANT_ES8311)
     if (!mic_ready) { chat_send("[TONE] MIC не готов"); return; }
-    if (freq < 50) freq = 50;
-    if (freq > 7000) freq = 7000;
-    if (ms < 50) ms = 50;
-    if (ms > 5000) ms = 5000;
-    int was = mic_run;
-    if (!mic_run) MIC_Run(1);
-    /* TX DMA circular 512 слов; 16 кГц 16-бит. */
-    for (int i = 0; i < (int)(sizeof(mic_tx) / sizeof(mic_tx[0])); i++) {
-        float ph = 2.0f * 3.14159265f * (float)freq * (float)i / 16000.0f;
-        mic_tx[i] = (uint16_t)(int16_t)(sinf(ph) * 7000.0f);
+    if (freq >= 50 && freq <= 7000) mic_tone_freq = freq;
+    if (vol_pct >= 0 && vol_pct <= 100) mic_tone_vol = vol_pct;
+    mic_tone_on = 1;
+    if (!mic_run) {
+        MIC_Run(1);
+        mic_tone_owned = 1;
+    } else if (!mic_dma_running) {
+        MIC_ClockOnly(1);             /* такт уже должен идти, но проверим */
+    } else {
+        mic_tone_owned = 0;
     }
-    HAL_Delay((uint32_t)ms);
-    memset(mic_tx, 0, sizeof(mic_tx));
-    if (!was) MIC_Run(0);
-    chat_send("[TONE] тест динамика завершён");
+    mic_tone_fill();
+    char b[96];
+    int n = snprintf(b, sizeof(b), "[TONE] on %d Гц, %d%%\r\n",
+                     mic_tone_freq, mic_tone_vol);
+    if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
 #else
-    (void)freq; (void)ms;
+    (void)freq; (void)vol_pct;
     chat_send("[TONE] только для варианта es8311");
 #endif
+}
+
+void MIC_ToneOff(void)
+{
+    mic_tone_on = 0;
+    memset(mic_tx, 0, sizeof(mic_tx));
+    if (mic_tone_owned && mic_run && !mic_stream_on) MIC_Run(0);
+    mic_tone_owned = 0;
+    chat_send("[TONE] off");
+}
+
+void MIC_ToneSetVol(int vol_pct)
+{
+    if (vol_pct < 0) vol_pct = 0;
+    if (vol_pct > 100) vol_pct = 100;
+    mic_tone_vol = vol_pct;
+    if (mic_tone_on) mic_tone_fill();
+    char b[64];
+    int n = snprintf(b, sizeof(b), "[TONE] vol=%d%%\r\n", mic_tone_vol);
+    if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
+}
+
+void MIC_PlayTone(int freq, int ms)
+{
+    if (ms < 50) ms = 50;
+    if (ms > 5000) ms = 5000;
+    MIC_ToneOn(freq, mic_tone_vol);
+    HAL_Delay((uint32_t)ms);
+    MIC_ToneOff();
 }
 /* ---------- отдача готовой половины хосту ----------
  * Вызывается из главного цикла (main.c), НЕ из прерывания: в ISR только

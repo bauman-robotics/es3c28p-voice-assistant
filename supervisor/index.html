@@ -246,7 +246,11 @@ function openWindow(board) {
 }
 async function openLogicGui() {
   try {
-    const r = await api('/api/logic/gui/start', {});
+    const r = await j('/api/logic/gui/start', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: '{}'
+    });
     $('message').textContent = r.ok ? (r.detail || 'PulseView запущен') :
       ('PulseView: ' + (r.detail || 'ошибка'));
     refreshServices();

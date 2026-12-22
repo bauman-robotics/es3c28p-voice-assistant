@@ -6,8 +6,14 @@ ROOT="$(cd "$HERE/.." && pwd)"
 PY="$ROOT/.venv/bin/python"
 [ -x "$PY" ] || PY="${PYTHON:-python3}"
 PORT="${STM32_WEBUI_PORT:-8077}"
-LOG="$HERE/logs/webui.log"
-PID="$HERE/run/webui.pid"
+INSTANCE="${STM32_WEBUI_INSTANCE:-main}"
+if [[ "$INSTANCE" == "main" ]]; then
+  LOG="$HERE/logs/webui.log"
+  PID="$HERE/run/webui.pid"
+else
+  LOG="$HERE/logs/webui-$INSTANCE.log"
+  PID="$HERE/run/webui-$INSTANCE.pid"
+fi
 mkdir -p "$HERE/logs" "$HERE/run"
 if [[ -f "$PID" ]] && kill -0 "$(cat "$PID")" 2>/dev/null; then
   echo "уже запущен, pid $(cat "$PID")"; exit 0

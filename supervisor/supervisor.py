@@ -51,6 +51,7 @@ STM32_PROJECT = Path(os.environ.get(
     "STM32_PROJECT", "/home/ypc/projects/31_Dsh_ili9341_stm32f411"))
 STM32_WEBUI_DIR = PROJ / "stm32_webui"
 STM32_WEBUI_PORT = int(os.environ.get("STM32_WEBUI_PORT", "8077"))
+STM32_WEBUI2_PORT = int(os.environ.get("STM32_WEBUI2_PORT", "8079"))
 ESP32_WEBUI_PORT = int(os.environ.get("ESP32_WEBUI_PORT", "8078"))
 STM32_MIC_DIR = STM32_PROJECT / "data" / "mic"
 REMOTE_MIC_DIR = PROJ / "data" / "stm32_mic"
@@ -982,6 +983,12 @@ def _board_device(board: str) -> str:
     return ""
 
 
+def _second_stm_device() -> str:
+    """Второй STM32 в списке портов (плата на старой прошивке)."""
+    devs = [p["device"] for p in _ports() if _byid_board(p) == "stm32"]
+    return devs[1] if len(devs) > 1 else ""
+
+
 def _http_json(url: str, method: str = "GET", payload: dict | None = None,
                timeout: float = 2.0):
     data = None
@@ -1007,6 +1014,8 @@ def board_services_status() -> dict:
     stm_dev = _board_device("stm32")
     esp_web = _service_get("http://127.0.0.1:8078/api/state")
     stm_web = _service_get(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/state")
+    stm2_dev = _second_stm_device()
+    stm2_web = _service_get(f"http://127.0.0.1:{STM32_WEBUI2_PORT}/api/state")
     return {
         "ok": True,
         "boards": {
@@ -1020,6 +1029,13 @@ def board_services_status() -> dict:
                 "supervisor": True, "webui": stm_web,
                 "running": stm_web,
                 "url": f"http://127.0.0.1:{STM32_WEBUI_PORT}/",
+            },
+            "stm32_old": {
+                "present": bool(stm2_dev), "device": stm2_dev,
+                "supervisor": True, "webui": stm2_web,
+                "running": stm2_web,
+                "url": f"http://127.0.0.1:{STM32_WEBUI2_PORT}/",
+                "legacy": True,
             },
         },
     }
@@ -1171,14 +1187,23 @@ def _run_stm32_script(name: str, env: dict | None = None,
 
 
 def board_service_control(board: str, action: str) -> dict:
-    if board not in ("esp32", "stm32") or action not in ("start", "stop", "restart"):
+    if board not in ("esp32", "stm32", "stm32_old") or action not in ("start", "stop", "restart"):
         return {"ok": False, "detail": f"неизвестное действие: {board}/{action}"}
-    dev = _board_device(board)
+    if board == "stm32_old":
+        dev = _second_stm_device()
+        svc_key = "stm32_old"
+        webui_port = STM32_WEBUI2_PORT
+        instance = "old"
+    else:
+        dev = _board_device(board)
+        svc_key = board
+        webui_port = STM32_WEBUI_PORT if board == "stm32" else ESP32_WEBUI_PORT
+        instance = ""
     if action == "restart":
         board_service_control(board, "stop")
         action = "start"
     if action == "start" and not dev:
-        return {"ok": False, "detail": f"плата {board} не найдена"}
+        return {"ok": False, "detail": f"плата {svc_key} не найдена"}
 
     if board == "esp32":
         if action == "start":
@@ -1197,37 +1222,45 @@ def board_service_control(board: str, action: str) -> dict:
         return {**r, "board": "esp32", "action": action,
                 "services": board_services_status()}
 
-    # STM32: это же окно/супервизор :8095, отдельный webui :8077.
+    # STM32: отдельные webui :8077 (основная) и :8079 (вторая/старая).
     if action == "start":
-        if not _service_get(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/state"):
+        if not _service_get(f"http://127.0.0.1:{webui_port}/api/state"):
             main_port = ARGS.port if ARGS else 8095
-            r = _run_stm32_script("start.sh", {
+            env = {
                 "STM32_SUP_URL": f"http://127.0.0.1:{main_port}",
                 "STM32_PROJECT": str(STM32_PROJECT),
-            })
+                "STM32_WEBUI_PORT": str(webui_port),
+            }
+            if instance:
+                env["STM32_WEBUI_INSTANCE"] = instance
+            r = _run_stm32_script("start.sh", env)
             if not r.get("ok"):
-                log_event("service/stm32/start", False, str(r)[-500:])
+                log_event(f"service/{svc_key}/start", False, str(r)[-500:])
                 return {"ok": False, "detail": "STM32 webui: " + str(r.get("detail")),
-                        "board": "stm32", "action": action,
+                        "board": svc_key, "action": action,
                         "services": board_services_status()}
         for _ in range(50):
-            if _service_get(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/state"):
+            if _service_get(f"http://127.0.0.1:{webui_port}/api/state"):
                 break
             time.sleep(0.2)
-        _http_json(f"http://127.0.0.1:{STM32_WEBUI_PORT}/api/port", "POST",
+        _http_json(f"http://127.0.0.1:{webui_port}/api/port", "POST",
                    {"device": dev}, timeout=5)
         ok = True
     else:
-        r1 = _run_stm32_script("stop.sh")
+        env = {}
+        if instance:
+            env["STM32_WEBUI_INSTANCE"] = instance
+        r1 = _run_stm32_script("stop.sh", env)
         ok = bool(r1.get("ok"))
         for _ in range(30):
-            st = board_services_status()["boards"]["stm32"]
+            st = board_services_status()["boards"][svc_key]
             if not st["webui"]:
                 break
             time.sleep(0.1)
-    log_event(f"service/stm32/{action}", ok, "webui=8077")
-    return {"ok": ok, "board": "stm32", "action": action,
+    log_event(f"service/{svc_key}/{action}", ok, f"webui={webui_port}")
+    return {"ok": ok, "board": svc_key, "action": action,
             "services": board_services_status()}
+
 
 
 def restart_supervisor() -> dict:
@@ -2188,7 +2221,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(restart_supervisor())
             elif method == "POST" and path.startswith("/api/services/"):
                 parts = path.split("/")
-                if len(parts) == 5 and parts[3] in ("esp32", "stm32") and                         parts[4] in ("start", "stop", "restart"):
+                if len(parts) == 5 and parts[3] in ("esp32", "stm32", "stm32_old") and                         parts[4] in ("start", "stop", "restart"):
                     self._send(board_service_control(parts[3], parts[4]))
                 else:
                     self._send({"ok": False, "detail": f"нет действия {path}"}, 404)

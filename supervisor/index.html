@@ -96,6 +96,18 @@
         <button id="open-stm32" class="btn ghost" onclick="openWindow('stm32')">↗ Открыть окно</button>
       </div>
     </div>
+    <div class="board" id="card-stm32_old">
+      <h3>STM32F411 — второе окно</h3>
+      <div class="rows" id="rows-stm32_old">
+        <div><span class="k">плата</span><span>…</span></div>
+      </div>
+      <div class="actions">
+        <button id="start-stm32_old" onclick="service('stm32_old','start')">▶ Запустить сервис</button>
+        <button id="stop-stm32_old" class="ghost" onclick="service('stm32_old','stop')">■ Остановить</button>
+        <button id="open-stm32_old" class="btn ghost" onclick="openWindow('stm32_old')">↗ Открыть окно</button>
+      </div>
+      <p class="muted" style="margin:8px 0 0">Второй STM32 в списке портов (старая прошивка). Отдельный webui :8079.</p>
+    </div>
   </div>
 
   <h2>Платы и порты</h2>
@@ -119,7 +131,7 @@ function pill(text, cls) {
 function rows(key, svc) {
   const box = $('rows-' + key);
   if (!box) return;
-  const title = key === 'esp32' ? 'ESP32' : 'STM32';
+  const title = key === 'esp32' ? 'ESP32' : (key === 'stm32_old' ? 'STM32 (old)' : 'STM32');
   const sup = svc.supervisor ? pill('работает', 'ok') : pill('остановлен');
   const web = svc.webui ? pill('работает', 'ok') : pill('остановлен');
   const board = svc.present ? pill('найдена', 'ok') : pill('не найдена', 'warn');
@@ -137,7 +149,8 @@ async function refreshServices() {
   try {
     const s = await j('/api/services');
     if (s && s.boards) {
-      for (const key of ['esp32', 'stm32']) {
+      for (const key of ['esp32', 'stm32', 'stm32_old']) {
+        if (!s.boards[key]) continue;
         SVC[key] = s.boards[key];
         rows(key, s.boards[key]);
       }
@@ -203,7 +216,8 @@ async function service(board, action) {
       method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'
     });
     $('message').textContent = r.ok ? 'Готово' : ('Ошибка: ' + (r.detail || '?'));
-    if (r.services) for (const key of ['esp32','stm32']) {
+    if (r.services) for (const key of ['esp32','stm32','stm32_old']) {
+      if (!r.services.boards[key]) continue;
       SVC[key] = r.services.boards[key]; rows(key, SVC[key]);
     }
     refreshServices();

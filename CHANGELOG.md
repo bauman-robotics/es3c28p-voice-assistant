@@ -1687,3 +1687,14 @@
   только в `MIC_ToneOn`/`MIC_AudioBegin`, выключается в AudioEnd/AudioStop/
   ToneOff/ClockOnly(0). Документ:
   `docs/stm32/12_crackle_amp_shutdown.md`.
+
+
+### 2026-12-22 — статус микрофона ES8311/INMP441
+- Зафиксирован текущий этап: ES8311 ADC не используется (DO NC), микрофон —
+  INMP441 PB4; рабочие отдельные прошивки: `es8311` (16-bit звук, без mic),
+  `es8311_inmp441` (32-bit polling mic при старте, gain 0).
+- Перечислены грабли: I2S3ext DMA Stream0/2 не работает; звук в L_MSB,
+  а не L_LSB; DC/gain 5 клиппит; 32-bit ES8311 DAC звучит неверно;
+  DMA TX WORD/HALFWORD при смене формата; NS4150B в простое давал треск
+  65.4 Гц; mic polling после runtime-переключения пока шумит.
+- Документ: `docs/stm32/13_mic_status_es8311_inmp441.md`.

@@ -26,6 +26,10 @@
 - [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
   простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
   без активного вывода.
+- [13_mic_status_es8311_inmp441.md](13_mic_status_es8311_inmp441.md) —
+  текущая стадия по микрофону: ES8311 ADC не используется, INMP441 PB4,
+  отдельные прошивки, грабли (DMA ext, фаза/слово, DC/gain, 32-bit DAC,
+  amp) и что осталось.
 - Распиновка INMP441/дисплея/тача:
   [45_pinout.md](../../01_firmware_stm32_f411_inmp441/info/45_pinout.md)
 - Выводы MSP2807: [00_pinouts.md](../../01_firmware_stm32_f411_inmp441/info/00_pinouts.md)

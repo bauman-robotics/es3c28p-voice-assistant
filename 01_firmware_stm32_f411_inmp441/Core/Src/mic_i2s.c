@@ -53,17 +53,25 @@ static union {
 #define mic_rx  mic_rx_u.rx16
 #define mic_rx32 mic_rx_u.rx32
 #if defined(BOARD_EXT_IRQ_RX)
-/* Кольцо I2S3ext RX: заполняется из SPI3_IRQHandler, забирается MIC_RunStep. */
+/* Сырое кольцо всех 16-битных слов I2S3ext (4 слова на стереокадр).
+ * Используем память mic_dma (2 КБ), DMA RX в этом варианте не работает.
+ * Разбор кадра — в MIC_RunStep, не в прерывании. */
+#define MIC_IRQ_RING_WORDS (MIC_DMA_WORDS * 2U)
+#define mic_irq_ring ((volatile uint16_t *)mic_dma)
 static volatile uint16_t mic_irq_head;
 static volatile uint16_t mic_irq_tail;
-static volatile uint8_t  mic_irq_in_left;
-static volatile uint8_t  mic_irq_half;
 #endif
 /* Циклический приёмный буфер. Одно слово DMA = одна 16-битная половина
  * слота I2S (HAL настроен на 16-битный регистр данных, старшая половина
  * слова нулевая). Кадр = 4 слова: [L_msb][L_lsb][R_msb=0][R_lsb=0].
  * 512 слов = 128 кадров ≈ 7.6 мс при WS 16.74 кГц. */
+#if defined(BOARD_EXT_IRQ_RX)
+/* IRQ-вариант использует mic_dma как сырое кольцо 16-битных слов;
+ * 256 слов DMA = 512 слов кольца ≈ 7.6 мс — SRAM впритык. */
+#define MIC_DMA_WORDS 256U
+#else
 #define MIC_DMA_WORDS 512U
+#endif
 /* Контрольные слова — часть того же массива, сразу за рабочим буфером:
  * отдельной переменной доверять нельзя, линковщик вправе положить её перед
  * буфером (так и было), и переполнение осталось бы незамеченным.
@@ -499,6 +507,38 @@ static uint16_t mic_extract(const uint32_t *buf, uint16_t words, int16_t *out, u
     return got;
 }
 
+/* То же для сырого кольца 16-битных слов I2S3ext (IRQ-вариант):
+ * кадр = [L_MSB][L_LSB][R_MSB=0][R_LSB=0], отсчёт — L_MSB. */
+static uint8_t mic_detect_phase16(const uint16_t *buf, uint16_t words)
+{
+    uint8_t best = 0xFF;
+    uint16_t best_score = 0;
+    for (uint8_t p = 0; p < 4; p++) {
+        uint16_t score = 0;
+        for (uint16_t i = p; (uint16_t)(i + 3U) < words; i += 4U) {
+            int16_t a = (int16_t)buf[i];
+            int16_t b = (int16_t)buf[i + 2U];
+            int16_t c = (int16_t)buf[i + 3U];
+            if (b == 0 && c == 0) score += (a != 0) ? 2 : 1;
+        }
+        if (score > best_score) { best_score = score; best = p; }
+    }
+    return best;
+}
+
+static uint16_t mic_extract16(const uint16_t *buf, uint16_t words,
+                              int16_t *out, uint16_t n)
+{
+    uint8_t p = mic_detect_phase16(buf, words);
+    if (p != 0xFF) mic_phase = p;
+    uint16_t got = 0;
+    for (uint16_t i = mic_phase; (uint16_t)(i + 3U) < words && got < n; i += 4U) {
+        int16_t v = (int16_t)buf[i];
+        out[got++] = mic_apply_gain(v);
+    }
+    return got;
+}
+
 static uint16_t mic_poll_left(int16_t *out, uint16_t n)
 {
 #if defined(BOARD_ES8311_32B)
@@ -765,7 +805,6 @@ void MIC_ClockOnly(int on)
          * DMA-запрос I2S3ext на этой плате не приходит (HT/TC=0). */
         mic_phase = 0;
         mic_irq_head = mic_irq_tail = 0;
-        mic_irq_in_left = mic_irq_half = 0;
         HAL_StatusTypeDef st = HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)mic_tx,
                                     (uint16_t)(sizeof(mic_tx) / sizeof(mic_tx[0])));
         if (st == HAL_OK) {
@@ -1123,14 +1162,20 @@ void MIC_RunStep(void)
 #if defined(BOARD_EXT_IRQ_RX)
     if (!mic_run || !mic_ready) return;
     static int16_t smp_irq[MIC_HALF_SAMPLES];
-    uint16_t got_irq = 0;
-    while (mic_irq_tail != mic_irq_head && got_irq < MIC_HALF_SAMPLES) {
-        smp_irq[got_irq++] = (int16_t)mic_rx[mic_irq_tail];
-        mic_irq_tail = (uint16_t)((mic_irq_tail + 1U) % (sizeof(mic_rx) / sizeof(mic_rx[0])));
+    uint16_t got_words = 0;
+    /* mic_rx (1 КБ) свободен в IRQ-варианте: используем как сырой буфер,
+     * чтобы не добавлять ещё 1 КБ BSS (SRAM почти впритык). */
+    while (mic_irq_tail != mic_irq_head && got_words < MIC_HALF_SAMPLES) {
+        mic_rx[got_words++] = (uint16_t)mic_irq_ring[mic_irq_tail];
+        mic_irq_tail = (uint16_t)((mic_irq_tail + 1U) % MIC_IRQ_RING_WORDS);
     }
-    if (got_irq) {
-        mic_wave_push(smp_irq, got_irq);
-        if (mic_stream_on) mic_send_samples(smp_irq, got_irq);
+    if (got_words >= 4U) {
+        uint16_t got_irq = mic_extract16(mic_rx, got_words, smp_irq,
+                                         MIC_HALF_SAMPLES);
+        if (got_irq) {
+            mic_wave_push(smp_irq, got_irq);
+            if (mic_stream_on) mic_send_samples(smp_irq, got_irq);
+        }
     }
     return;
 #endif
@@ -1249,28 +1294,17 @@ void SPI3_IRQHandler(void)
 {
     SPI_TypeDef *ext = I2SxEXT(SPI3);
     uint32_t sr = ext->SR;
+    if (sr & SPI_SR_RXNE) {
+        uint16_t w = (uint16_t)ext->DR;
+        uint16_t next = (uint16_t)((mic_irq_head + 1U) % MIC_IRQ_RING_WORDS);
+        if (next != mic_irq_tail) {
+            mic_irq_ring[mic_irq_head] = (uint16_t)w;
+            mic_irq_head = next;
+        }
+    }
     if (sr & SPI_SR_OVR) {
         (void)ext->DR;
         (void)ext->SR;
-    }
-    if (sr & SPI_SR_RXNE) {
-        uint16_t w = (uint16_t)ext->DR;
-        int left = ((sr & SPI_SR_CHSIDE) == 0);
-        if (left) {
-            if (!mic_irq_in_left) { mic_irq_in_left = 1; mic_irq_half = 0; }
-            if (mic_irq_half == 1) {
-                uint16_t next = (uint16_t)((mic_irq_head + 1U) %
-                                (sizeof(mic_rx) / sizeof(mic_rx[0])));
-                if (next != mic_irq_tail) {
-                    mic_rx[mic_irq_head] = (uint16_t)w;
-                    mic_irq_head = next;
-                }
-            }
-            mic_irq_half ^= 1;
-        } else {
-            mic_irq_in_left = 0;
-            mic_irq_half = 0;
-        }
     }
 }
 #endif

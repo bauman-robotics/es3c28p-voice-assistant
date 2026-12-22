@@ -238,7 +238,12 @@ int ES8311_Init(void)
      * 0x14=0x14 — LINSEL=1, PGA 12 дБ вместо 30 дБ (0x1A). */
     err |= wr(0x1B, 0x0A);
     err |= wr(0x1C, 0x6A);
+#if defined(BOARD_ES8311_ADC_MIC)
+    /* Аналоговый микрофон на MIC1P/MIC1N: LINSEL=0, PGA=12 дБ. */
+    err |= wr(0x14, 0x04);
+#else
     err |= wr(0x14, 0x14);
+#endif
     if (err) goto fail;
 
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET); /* NS4150B выключен по умолчанию */

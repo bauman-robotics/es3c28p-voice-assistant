@@ -20,6 +20,10 @@ if [ "$VARIANT" = "es8311" ]; then
   OUT="build/es8311/LGVL_STM32F411.bin"
 elif [ "$VARIANT" = "es8311_inmp441" ]; then
   OUT="build/es8311_inmp441/LGVL_STM32F411.bin"
+elif [ "$VARIANT" = "es8311_inmp441_dma" ]; then
+  OUT="build/es8311_inmp441_dma/LGVL_STM32F411.bin"
+elif [ "$VARIANT" = "es8311_inmp441_irq" ]; then
+  OUT="build/es8311_inmp441_irq/LGVL_STM32F411.bin"
 elif [ "$VARIANT" = "inmp441_pb4" ]; then
   OUT="build/inmp441_pb4/LGVL_STM32F411.bin"
 else

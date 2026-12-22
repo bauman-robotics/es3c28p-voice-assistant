@@ -44,8 +44,21 @@ static int mic_use_half;
 static int mic_raw_all;    /* micraw отдаёт все куски, включая нули */
 static int mic_gain_shift = 0;   /* цифровое усиление: 0..6 (x1..x64), как GAIN_SHIFT у BPI */
 static uint16_t last_hi;   /* старшая половина текущего слота */   /* 0 — старшая половина 32-битного слота, 1 — младшая */
-static uint16_t mic_rx[512];     /* для блокирующего HAL-обмена            */
-static uint32_t mic_rx32[256];
+/* Блокирующий приём и опрос DR используют одну и ту же память: для
+ * ES8311+INMP DMA-варианта это экономит 1 КБ SRAM (BSS почти впритык). */
+static union {
+    uint16_t rx16[512];
+    uint32_t rx32[256];
+} mic_rx_u;
+#define mic_rx  mic_rx_u.rx16
+#define mic_rx32 mic_rx_u.rx32
+#if defined(BOARD_EXT_IRQ_RX)
+/* Кольцо I2S3ext RX: заполняется из SPI3_IRQHandler, забирается MIC_RunStep. */
+static volatile uint16_t mic_irq_head;
+static volatile uint16_t mic_irq_tail;
+static volatile uint8_t  mic_irq_in_left;
+static volatile uint8_t  mic_irq_half;
+#endif
 /* Циклический приёмный буфер. Одно слово DMA = одна 16-битная половина
  * слота I2S (HAL настроен на 16-битный регистр данных, старшая половина
  * слова нулевая). Кадр = 4 слова: [L_msb][L_lsb][R_msb=0][R_lsb=0].
@@ -660,6 +673,11 @@ static void audio_tx_fill(unsigned half)
     }
 }
 
+#if defined(BOARD_EXT_DMA_RX)
+static void ext_tx_half_cb(DMA_HandleTypeDef *h) { (void)h; audio_tx_fill(0); }
+static void ext_tx_cplt_cb(DMA_HandleTypeDef *h) { (void)h; audio_tx_fill(1); }
+#endif
+
 /* Лампа на плате (PC13, горит при низком уровне):
  *   ровно горит        — такт I2S идёт, поток выключен;
  *   редкие короткие вспышки — идёт поток звука на хост;
@@ -736,7 +754,49 @@ void MIC_ClockOnly(int on)
         }
         return;
 #endif
-#if defined(BOARD_VARIANT_ES8311)
+#if defined(BOARD_EXT_IRQ_RX)
+        /* TX DMA для ES8311 DAC; I2S3ext RX — по прерыванию RXNE.
+         * DMA-запрос I2S3ext на этой плате не приходит (HT/TC=0). */
+        mic_phase = 0;
+        mic_irq_head = mic_irq_tail = 0;
+        mic_irq_in_left = mic_irq_half = 0;
+        HAL_StatusTypeDef st = HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)mic_tx,
+                                    (uint16_t)(sizeof(mic_tx) / sizeof(mic_tx[0])));
+        if (st == HAL_OK) {
+            __HAL_I2SEXT_ENABLE(&hi2s3);
+            CLEAR_BIT(I2SxEXT(SPI3)->CR2, SPI_CR2_RXDMAEN);
+            /* сбросить возможный OVR и включить RXNE interrupt на ext */
+            (void)I2SxEXT(SPI3)->DR;
+            (void)I2SxEXT(SPI3)->SR;
+            SET_BIT(I2SxEXT(SPI3)->CR2, SPI_CR2_RXNEIE);
+            HAL_NVIC_SetPriority(SPI3_IRQn, 5, 0);
+            HAL_NVIC_EnableIRQ(SPI3_IRQn);
+            mic_dma_running = 1;
+            mic_led(1);
+            chat_send("[MIC] ES8311+INMP441 I2S: TX DMA, RX IRQ; Стоп: CMD:micstop");
+        } else {
+            chat_send("[MIC] ES8311+INMP441 I2S DMA не запустился");
+        }
+#elif defined(BOARD_EXT_DMA_RX)
+        /* TX DMA (ES8311 DAC) + RX DMA (I2S3ext INMP441). */
+        mic_phase = 0;
+        mic_half_ready = 0;
+        mic_last_half = 0;
+        HAL_StatusTypeDef st = HAL_I2SEx_TransmitReceive_DMA(
+            &hi2s3, (uint16_t *)mic_tx, (uint16_t *)mic_dma,
+            (uint16_t)(MIC_DMA_WORDS / 2U));
+        if (st == HAL_OK) {
+            /* HAL выставляет TX callbacks в NULL — вернуть их для TTS/тона. */
+            hi2s3.hdmatx->XferHalfCpltCallback = ext_tx_half_cb;
+            hi2s3.hdmatx->XferCpltCallback = ext_tx_cplt_cb;
+            __HAL_I2SEXT_ENABLE(&hi2s3);
+            mic_dma_running = 1;
+            mic_led(1);
+            chat_send("[MIC] ES8311+INMP441 I2S DMA идёт: PB5=DI, PB4=SD; Стоп: CMD:micstop");
+        } else {
+            chat_send("[MIC] ES8311+INMP441 I2S DMA не запустился");
+        }
+#elif defined(BOARD_VARIANT_ES8311)
         /* Только TX DMA: он генерирует BCLK/WS для кодека. Приём I2S3ext
          * идёт опросом DR в mic_poll_left(), поэтому RX DMA не нужен. */
         HAL_StatusTypeDef st = HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)mic_tx,
@@ -760,6 +820,10 @@ void MIC_ClockOnly(int on)
         }
 #endif
     } else {
+#if defined(BOARD_EXT_IRQ_RX)
+        CLEAR_BIT(I2SxEXT(SPI3)->CR2, SPI_CR2_RXNEIE);
+        HAL_NVIC_DisableIRQ(SPI3_IRQn);
+#endif
         HAL_I2S_DMAStop(&hi2s3);
         __HAL_I2SEXT_DISABLE(&hi2s3);
         __HAL_I2S_DISABLE(&hi2s3);         /* такт BCLK/WS выключаем совсем */
@@ -991,7 +1055,7 @@ int MIC_CombActive(void) { return mic_comb_on; }
 uint16_t MIC_GetWaveform(int16_t *out, uint16_t n)
 {
     if (!mic_ready || out == NULL || n == 0) return 0;
-#if defined(BOARD_VARIANT_ES8311)
+#if defined(BOARD_VARIANT_ES8311) && !defined(BOARD_EXT_DMA_RX)
     if (n > MIC_WAVE_RING) n = MIC_WAVE_RING;
     if (n > mic_wave_count) n = mic_wave_count;
     uint16_t start = (uint16_t)((mic_wave_head + MIC_WAVE_RING - n) % MIC_WAVE_RING);
@@ -1032,7 +1096,22 @@ void MIC_RunStep(void)
         if (want != mic_led_on) mic_led(want);
     }
 
-#if defined(BOARD_VARIANT_ES8311)
+#if defined(BOARD_EXT_IRQ_RX)
+    if (!mic_run || !mic_ready) return;
+    static int16_t smp_irq[MIC_HALF_SAMPLES];
+    uint16_t got_irq = 0;
+    while (mic_irq_tail != mic_irq_head && got_irq < MIC_HALF_SAMPLES) {
+        smp_irq[got_irq++] = (int16_t)mic_rx[mic_irq_tail];
+        mic_irq_tail = (uint16_t)((mic_irq_tail + 1U) % (sizeof(mic_rx) / sizeof(mic_rx[0])));
+    }
+    if (got_irq) {
+        mic_wave_push(smp_irq, got_irq);
+        if (mic_stream_on) mic_send_samples(smp_irq, got_irq);
+    }
+    return;
+#endif
+
+#if defined(BOARD_VARIANT_ES8311) && !defined(BOARD_EXT_DMA_RX)
     /* I2S3ext читаем опросом всегда, пока включён такт: даже когда поток
      * на хост выключен, кольцо нужно экрану визуализации. */
     if (!mic_run || !mic_ready) { mic_half_ready = 0; return; }
@@ -1140,6 +1219,52 @@ void HAL_I2S_RxCpltCallback(I2S_HandleTypeDef *hi2s)
     mic_tc_cnt++;
     mic_half_ready = 2;            /* готова ВТОРАЯ половина */
 }
+
+#if defined(BOARD_EXT_IRQ_RX)
+void SPI3_IRQHandler(void)
+{
+    SPI_TypeDef *ext = I2SxEXT(SPI3);
+    uint32_t sr = ext->SR;
+    if (sr & SPI_SR_OVR) {
+        (void)ext->DR;
+        (void)ext->SR;
+    }
+    if (sr & SPI_SR_RXNE) {
+        uint16_t w = (uint16_t)ext->DR;
+        int left = ((sr & SPI_SR_CHSIDE) == 0);
+        if (left) {
+            if (!mic_irq_in_left) { mic_irq_in_left = 1; mic_irq_half = 0; }
+            if (mic_irq_half == 1) {
+                uint16_t next = (uint16_t)((mic_irq_head + 1U) %
+                                (sizeof(mic_rx) / sizeof(mic_rx[0])));
+                if (next != mic_irq_tail) {
+                    mic_rx[mic_irq_head] = (uint16_t)w;
+                    mic_irq_head = next;
+                }
+            }
+            mic_irq_half ^= 1;
+        } else {
+            mic_irq_in_left = 0;
+            mic_irq_half = 0;
+        }
+    }
+}
+#endif
+
+#if defined(BOARD_EXT_DMA_RX)
+void HAL_I2SEx_TxRxHalfCpltCallback(I2S_HandleTypeDef *hi2s)
+{
+    if (hi2s->Instance != SPI3) return;
+    mic_ht_cnt++;
+    mic_half_ready = 1;
+}
+void HAL_I2SEx_TxRxCpltCallback(I2S_HandleTypeDef *hi2s)
+{
+    if (hi2s->Instance != SPI3) return;
+    mic_tc_cnt++;
+    mic_half_ready = 2;
+}
+#endif
 
 /* Проверка шага 1: прерывания HT/TC приходят, половины чередуются, буфер
  * DMA не переполняется (контрольные слова целы). */

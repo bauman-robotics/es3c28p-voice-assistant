@@ -34,6 +34,10 @@ ifeq ($(VARIANT),es8311)
 BUILD_DIR = build/es8311
 else ifeq ($(VARIANT),es8311_inmp441)
 BUILD_DIR = build/es8311_inmp441
+else ifeq ($(VARIANT),es8311_inmp441_dma)
+BUILD_DIR = build/es8311_inmp441_dma
+else ifeq ($(VARIANT),es8311_inmp441_irq)
+BUILD_DIR = build/es8311_inmp441_irq
 else ifeq ($(VARIANT),inmp441_pb4)
 BUILD_DIR = build/inmp441_pb4
 else
@@ -173,9 +177,11 @@ C_DEFS =  \
 -DUSE_HAL_DRIVER \
 -DSTM32F411xE \
 -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
-$(if $(filter es8311 es8311_inmp441 inmp441_pb4,$(VARIANT)),-DBOARD_VARIANT_ES8311,-DBOARD_VARIANT_INMP441) \
-  $(if $(filter es8311_inmp441 inmp441_pb4,$(VARIANT)),-DBOARD_INMP441_INPUT -DBOARD_ES8311_32B,) \
-  $(if $(filter inmp441_pb4,$(VARIANT)),-DBOARD_NO_ES8311,)
+$(if $(filter es8311 es8311_inmp441 es8311_inmp441_dma es8311_inmp441_irq inmp441_pb4,$(VARIANT)),-DBOARD_VARIANT_ES8311,-DBOARD_VARIANT_INMP441) \
+  $(if $(filter es8311_inmp441 es8311_inmp441_dma es8311_inmp441_irq inmp441_pb4,$(VARIANT)),-DBOARD_INMP441_INPUT -DBOARD_ES8311_32B,) \
+  $(if $(filter inmp441_pb4,$(VARIANT)),-DBOARD_NO_ES8311,) \
+  $(if $(filter es8311_inmp441_dma,$(VARIANT)),-DBOARD_EXT_DMA_RX,) \
+  $(if $(filter es8311_inmp441_irq,$(VARIANT)),-DBOARD_EXT_IRQ_RX,)
 
 
 # AS includes

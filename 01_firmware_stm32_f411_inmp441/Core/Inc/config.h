@@ -331,3 +331,7 @@
 #define SPI_BUFFER_AUTO_FLUSH_THRESHOLD  512  // Bytes left before auto-flush (64 = 90% of 4096)
 
 #endif /* CONFIG_H */
+
+/* Идентификация платы и прошивки для CMD:info. */
+#define BOARD_HW   "F411-ILI9341-INMP441"
+#define FW_VERSION "2026.12.22"

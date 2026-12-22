@@ -514,6 +514,44 @@ def uart_write(body: dict) -> dict:
 
 
 
+def board_info(body: dict) -> dict:
+    """Спросить у платы CMD:info и вернуть её HW/FW/UID.
+
+    Команда безопасна и во время работы ассистента: читаем общий UART-tap
+    от отметки, не забирая и не сбрасывая поток у других клиентов.
+    """
+    if UART_SUSPENDED.is_set():
+        return {"ok": False, "detail": "идёт прошивка/сброс платы — UART временно занят"}
+    dev = str(body.get("port") or "")
+    if not DEV_RE.fullmatch(dev):
+        return {"ok": False, "detail": "недопустимый порт"}
+    if not os.path.exists(dev):
+        return {"ok": False, "detail": f"нет {dev}"}
+    baud = int(body.get("baud") or DEF_BAUD)
+    tap = uart_tap(dev, baud)
+    mark = tap.mark()
+    w = uart_write({"port": dev, "baud": baud, "text": "CMD:info\n"})
+    if not w.get("ok"):
+        return {"ok": False, "detail": w.get("detail") or "не записать CMD:info"}
+    deadline = time.time() + 3.0
+    text = ""
+    while time.time() < deadline:
+        since = tap.since(mark)
+        text = (since.get("data") or b"").decode("utf-8", "replace")
+        m = re.search(r"INFO:(\{[^\r\n]*\})", text)
+        if m:
+            try:
+                info = json.loads(m.group(1))
+            except Exception:                          # noqa: BLE001
+                info = None
+            if info:
+                return {"ok": True, "port": dev, "info": info}
+        time.sleep(0.05)
+    return {"ok": False, "port": dev,
+            "detail": "плата не ответила на CMD:info (старая прошивка?)",
+            "text": text[-2000:]}
+
+
 # --------------------------------------------------------------------------- #
 # фоновый читатель UART: копит всё, что пришло, чтобы ничего не терялось
 # --------------------------------------------------------------------------- #
@@ -1950,6 +1988,7 @@ ROUTES = [
     ("POST", "/api/debug/write", "{address,hex} — записать память"),
     ("POST", "/api/debug/close", "закрыть сессию и погасить st-util"),
     ("GET", "/api/ports", "список /dev/ttyUSB* и /dev/ttyACM*"),
+    ("POST", "/api/board/info", "{port} — CMD:info: board/hw/fw/uid"),
     ("GET", "/api/boards", "порты и идентификация плат (CMD:id / CMD:micseq)"),
     ("GET", "/api/services", "статус сервисов ESP32 и STM32"),
     ("POST", "/api/services/{board}/{action}", "start/stop/restart сервиса платы"),
@@ -2131,6 +2170,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(uart_pull(self._body()))
             elif method == "POST" and path == "/api/uart/write":
                 self._send(uart_write(self._body()))
+            elif method == "POST" and path == "/api/board/info":
+                self._send(board_info(self._body()))
             elif method == "POST" and path == "/api/uart/capture":
                 self._send(uart_capture(self._body()))
             elif method == "GET" and path == "/api/logic/status":

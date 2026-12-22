@@ -11,6 +11,7 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_err.h"
+#include "esp_mac.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -280,6 +281,18 @@ static void handle_cmd(const char *cmd)
     /* Идентификация платы для выбора порта на хосте. */
     if (strcmp(cmd, "id") == 0) {
         proto_send_line("BOARD:ESP32S3");
+        return;
+    }
+    if (strcmp(cmd, "info") == 0) {
+        uint8_t mac[6] = {0};
+        esp_read_mac(mac, ESP_MAC_WIFI_STA);
+        char b[256];
+        int n = snprintf(b, sizeof(b),
+            "INFO:{\"board\":\"ESP32S3\",\"hw\":\"%s\",\"fw\":\"%s\","
+            "\"uid\":\"%02X%02X%02X%02X%02X%02X\"}",
+            BOARD_HW, FW_VERSION,
+            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        if (n > 0) proto_send_line(b);
         return;
     }
 

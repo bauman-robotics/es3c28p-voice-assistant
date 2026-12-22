@@ -172,6 +172,8 @@
     <button class="ghost small" id="portconnect" onclick="connectPort()" title="Выбрать порт платы и проверить связь">🔌 Подключить</button>
     <button class="ghost small" onclick="disconnectPort()" title="Отключить webui от порта">⏏ Отключить</button>
     <div class="pill" id="p-iface">интерфейс: …</div>
+    <button class="ghost small" onclick="readBoardInfo()" title="Прочитать версию платы и прошивки (CMD:info)">ℹ Версия платы</button>
+    <div class="pill" id="p-boardinfo">плата: …</div>
   </div>
   <div class="spacer"></div>
   <button class="ghost small" onclick="resetBoard()" title="Аппаратный сброс ESP32 (HardReset). Настройки webui и прошивка не сбрасываются">Сброс</button>
@@ -868,6 +870,25 @@ function pill(id, text, cls) {
   el.className = 'pill' + (cls ? ' ' + cls : '');
 }
 
+let boardInfoPort = null;
+async function readBoardInfo() {
+  const el = $('p-boardinfo');
+  if (el) { el.textContent = 'плата: читаю…'; el.className = 'pill'; }
+  try {
+    const r = await api('/api/board/info', null, 'GET');
+    if (r.ok && r.info) {
+      const i = r.info;
+      pill('p-boardinfo', 'плата: ' + (i.board || '?') + ' · ' + (i.hw || '?') +
+           ' · fw ' + (i.fw || '?'), 'ok');
+      if (el) el.title = 'UID ' + (i.uid || '?');
+    } else {
+      pill('p-boardinfo', 'плата: версия недоступна' + (r.detail ? ' (' + r.detail + ')' : ''), 'warn');
+    }
+  } catch (e) {
+    pill('p-boardinfo', 'плата: ошибка чтения версии', 'err');
+  }
+}
+
 async function refreshPorts() {
   await loadState();
   await checkLink();
@@ -878,6 +899,10 @@ async function loadState() {
   if (!s.ok) { pill('p-sup', 'супервизор: нет', 'err'); return; }
   pill('p-sup', 'супервизор: работает', 'ok');
   syncPorts(s.ports || [], s.port, s.port_manual);
+  if (s.port && s.port !== boardInfoPort) {
+    boardInfoPort = s.port;
+    setTimeout(() => readBoardInfo(), 0);
+  }
   const iface = (s.config && s.config.APP_IFACE) || '—';
   pill('p-iface', 'интерфейс: ' + (iface === 'APP_IFACE_CDC' ? 'USB CDC' :
         iface === 'APP_IFACE_UART' ? 'UART' : iface === 'APP_IFACE_NONE' ? 'выключен' : iface), '');

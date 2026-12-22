@@ -101,8 +101,8 @@
   <h2>Платы и порты</h2>
   <div class="card">
     <table>
-      <thead><tr><th>Порт</th><th>Плата</th><th>Идентификация</th><th>USB by-id</th></tr></thead>
-      <tbody id="boards"><tr><td colspan="4" class="muted">проверяю…</td></tr></tbody>
+      <thead><tr><th>Порт</th><th>Плата</th><th>Идентификация</th><th>Прошивка / UID</th><th>USB by-id</th></tr></thead>
+      <tbody id="boards"><tr><td colspan="5" class="muted">проверяю…</td></tr></tbody>
     </table>
   </div>
 </main>
@@ -169,11 +169,32 @@ async function loadBoards() {
       tr.innerHTML = '<td><code>' + p.device + '</code></td>' +
         '<td>' + pill(title, cls) + '</td>' +
         '<td>' + (p.id || '—') + '</td>' +
+        '<td class="muted" id="info-' + p.device.replace(/[^a-zA-Z0-9_-]/g, '_') + '">…</td>' +
         '<td class="muted">' + (p.by_id || []).join('<br>') + '</td>';
       body.appendChild(tr);
+      if (p.board === 'esp32' || p.board === 'stm32') loadBoardInfo(p.device);
     }
-    if (!body.children.length) body.innerHTML = '<tr><td colspan="4" class="muted">портов нет</td></tr>';
+    if (!body.children.length) body.innerHTML = '<tr><td colspan="5" class="muted">портов нет</td></tr>';
   } catch (e) {}
+}
+async function loadBoardInfo(device) {
+  const cell = $('info-' + device.replace(/[^a-zA-Z0-9_-]/g, '_'));
+  if (!cell) return;
+  try {
+    const r = await j('/api/board/info', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({port: device})
+    });
+    if (r.ok && r.info) {
+      const i = r.info;
+      cell.innerHTML = '<b>' + (i.board || '?') + '</b> · ' + (i.hw || '?') +
+        '<br><span class="muted">fw ' + (i.fw || '?') + ' · uid ' + (i.uid || '?') + '</span>';
+    } else {
+      cell.innerHTML = '<span class="muted">' + (r.detail || 'нет ответа') + '</span>';
+    }
+  } catch (e) {
+    cell.innerHTML = '<span class="muted">ошибка чтения</span>';
+  }
 }
 async function service(board, action) {
   $('message').textContent = (action === 'start' ? 'Запускаю ' : 'Останавливаю ') + board + '…';
@@ -247,7 +268,6 @@ async function closeBoardWindows() {
   }
 }
 refreshAll();
-loadBoards();
 setInterval(refreshServices, 2000);
 setInterval(refreshStatus, 5000);
 </script>

@@ -29,3 +29,7 @@
 #define DEMO_CUBE_MS 7000
 #define DEMO_KEYBOARD_MS 9000
 #define UART_RX_DIAG 0
+
+/* Идентификация платы и прошивки для CMD:info. */
+#define BOARD_HW   "ES3C28P"
+#define FW_VERSION "2026.12.22"

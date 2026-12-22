@@ -182,8 +182,10 @@ _port_disabled = False
 
 
 async def list_ports() -> list[str]:
-    st = await sup("GET", "/api/ports", timeout=10)
-    return [p["device"] for p in st.get("ports", [])]
+    """Порты только своей платы (BOARD): при двух STM32 и ESP их не смешиваем."""
+    st = await sup("GET", "/api/boards", timeout=10)
+    return [p["device"] for p in st.get("ports", [])
+            if p.get("board") == BOARD and p.get("device")]
 
 
 async def pick_port() -> str | None:
@@ -359,8 +361,7 @@ async def api_window_close_set(body: WindowCloseBody | None = None) -> dict:
 async def api_state() -> dict:
     ports: list[str] = []
     try:
-        st = await sup("GET", "/api/ports", timeout=10)
-        ports = [p["device"] for p in st.get("ports", [])]
+        ports = await list_ports()
     except HTTPException as e:
         return {"ok": False, "supervisor": False, "detail": str(e.detail),
                 "ports": [], "config": read_config()}
@@ -484,6 +485,18 @@ def cmd_frame(text: str) -> bytes:
             t = t[4:].strip()
             break
     return b"\x00" + cobs_encode(bytes([0x06]) + t.encode("utf-8")) + b"\x00"
+
+
+@app.get("/api/board/info")
+async def api_board_info() -> dict:
+    """Версия платы и прошивки для выбранного порта (CMD:info)."""
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта: подключите плату")
+    try:
+        return await sup("POST", "/api/board/info", {"port": port}, timeout=6)
+    except HTTPException as e:
+        return {"ok": False, "detail": str(e.detail), "port": port}
 
 
 @app.post("/api/cmd")

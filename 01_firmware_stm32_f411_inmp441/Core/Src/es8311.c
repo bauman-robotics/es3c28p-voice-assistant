@@ -1,0 +1,167 @@
+/**
+ * @file es8311.c
+ * @brief Инициализация ES8311 + NS4150B по I2C1 (PB6/PB7) для варианта ES8311.
+ *
+ * Регистры взяты из открытого драйвера esp_codec_dev (es8311.c):
+ * slave I2S, 16-bit, 16 кГц, MCLK от BCK, ADC+DAC. Тактирование I2S
+ * формирует STM32 (I2S3 master), поэтому вывод MC модуля можно не паять.
+ */
+#include "es8311.h"
+#include "config.h"
+#include "main.h"
+#include "stm32f4xx_hal_i2c.h"
+#include "uart_chat.h"
+
+#include <stdio.h>
+
+#if defined(BOARD_VARIANT_ES8311)
+
+#define ES8311_ADDR       (0x18U << 1)
+#define ES8311_I2C_TO     100U
+
+static I2C_HandleTypeDef hi2c1;
+static int s_ready;
+
+static void es8311_i2c_gpio_init(void)
+{
+    GPIO_InitTypeDef g = {0};
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_I2C1_CLK_ENABLE();
+
+    /* PB6=SCL, PB7=SDA, AF4, open-drain; подтяжки есть на модуле. */
+    g.Pin = GPIO_PIN_6 | GPIO_PIN_7;
+    g.Mode = GPIO_MODE_AF_OD;
+    g.Pull = GPIO_PULLUP;
+    g.Speed = GPIO_SPEED_FREQ_HIGH;
+    g.Alternate = GPIO_AF4_I2C1;
+    HAL_GPIO_Init(GPIOB, &g);
+
+    hi2c1.Instance = I2C1;
+    hi2c1.Init.ClockSpeed = 100000;
+    hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
+    hi2c1.Init.OwnAddress1 = 0;
+    hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+    hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+    hi2c1.Init.OwnAddress2 = 0;
+    hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+    hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+    HAL_I2C_Init(&hi2c1);
+
+    /* SD усилителя NS4150B: PB12, активный высокий. */
+    GPIO_InitTypeDef a = {0};
+    a.Pin = GPIO_PIN_12;
+    a.Mode = GPIO_MODE_OUTPUT_PP;
+    a.Pull = GPIO_NOPULL;
+    a.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOB, &a);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET);
+}
+
+static int wr(uint8_t reg, uint8_t val)
+{
+    return HAL_I2C_Mem_Write(&hi2c1, ES8311_ADDR, reg, I2C_MEMADD_SIZE_8BIT,
+                             &val, 1, ES8311_I2C_TO) == HAL_OK ? 0 : -1;
+}
+
+static int rd(uint8_t reg, uint8_t *val)
+{
+    return HAL_I2C_Mem_Read(&hi2c1, ES8311_ADDR, reg, I2C_MEMADD_SIZE_8BIT,
+                            val, 1, ES8311_I2C_TO) == HAL_OK ? 0 : -1;
+}
+
+int ES8311_IsReady(void) { return s_ready; }
+
+int ES8311_Init(void)
+{
+    uint8_t reg = 0;
+    int err = 0;
+
+    if (s_ready) return 0;
+    es8311_i2c_gpio_init();
+
+    /* Проверяем наличие кодека по регистру CHIP ID (0xFD). */
+    if (rd(0xFD, &reg) != 0) {
+        chat_send("[ES8311] нет ответа по I2C (PB6/PB7, адрес 0x18)");
+        return -1;
+    }
+
+    /* es8311_open() из esp_codec_dev */
+    err |= wr(0x0D, 0xFA);
+    err |= wr(0x44, 0x08);
+    err |= wr(0x44, 0x08);
+    err |= wr(0x01, 0x30);
+    err |= wr(0x02, 0x00);
+    err |= wr(0x03, 0x10);
+    err |= wr(0x16, 0x24);
+    err |= wr(0x04, 0x10);
+    err |= wr(0x05, 0x00);
+    err |= wr(0x0B, 0x00);
+    err |= wr(0x0C, 0x00);
+    err |= wr(0x10, 0x1F);
+    err |= wr(0x11, 0x7F);
+    err |= wr(0x00, 0x80);
+    if (err) goto fail;
+
+    /* Slave I2S, MCLK от BCK (use_mclk=false), без инверсии SCLK. */
+    err |= rd(0x00, &reg);
+    reg &= (uint8_t)~0x40;                 /* slave */
+    err |= wr(0x00, reg);
+    err |= wr(0x01, 0xBF);                 /* use_mclk=0, slave */
+    err |= rd(0x06, &reg);
+    reg &= (uint8_t)~0x20;
+    err |= wr(0x06, reg);
+    err |= wr(0x13, 0x10);
+    err |= wr(0x1B, 0x0A);
+    err |= wr(0x1C, 0x6A);
+    err |= wr(0x44, 0x58);                 /* internal ADCL+DACR reference */
+
+    /* 16 кГц, MCLK=4.096 МГц (коэффициент 4096000/16000), use_mclk=false. */
+    err |= wr(0x02, 0x18);                 /* pre_div=1, pre_multi=x8 */
+    err |= wr(0x05, 0x00);                 /* adc_div=1, dac_div=1 */
+    err |= wr(0x03, 0x10);                 /* fs_mode=0, adc_osr=0x10 */
+    err |= wr(0x04, 0x20);                 /* dac_osr=0x20 */
+    err |= wr(0x07, 0x00);                 /* lrck_h */
+    err |= wr(0x08, 0xFF);                 /* lrck_l */
+    err |= rd(0x06, &reg);
+    reg = (uint8_t)((reg & 0xE0) | 0x03);  /* bclk_div=4 -> 3 */
+    err |= wr(0x06, reg);
+
+    /* 16-битный I2S, обычный формат. */
+    err |= wr(0x09, 0x0C);
+    err |= wr(0x0A, 0x0C);
+
+    /* es8311_start(): ADC+DAC, power up, снять mute DAC. */
+    err |= wr(0x00, 0x80);
+    err |= wr(0x01, 0xBF);
+    err |= wr(0x09, 0x0C);
+    err |= wr(0x0A, 0x0C);
+    err |= wr(0x17, 0xBF);
+    err |= wr(0x0E, 0x02);
+    err |= wr(0x12, 0x00);
+    err |= wr(0x14, 0x1A);
+    err |= wr(0x0D, 0x01);
+    err |= wr(0x15, 0x40);
+    err |= wr(0x37, 0x08);
+    err |= wr(0x45, 0x00);
+    if (err) goto fail;
+
+    err |= rd(0x31, &reg);
+    reg &= (uint8_t)~0x60;
+    err |= wr(0x31, reg);                  /* unmute DAC */
+    /* Микрофонный усилитель: 0x16 уже 0x24 (gain 6 дБ?); оставляем. */
+    if (err) goto fail;
+
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);  /* включить NS4150B */
+    s_ready = 1;
+    chat_send("[ES8311] готов: I2C 0x18, I2S 16k/16bit, ADC+DAC, NS4150B SD=PB12");
+    return 0;
+
+fail:
+    chat_send("[ES8311] ошибка I2C-инициализации");
+    return -1;
+}
+
+#else
+int ES8311_IsReady(void) { return 0; }
+int ES8311_Init(void) { return 0; }
+#endif

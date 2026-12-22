@@ -15,6 +15,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(BOARD_VARIANT_ES8311)
+#include "es8311.h"
+#endif
+
 #if ENABLE_I2S_MIC
 
 I2S_HandleTypeDef hi2s3;                 /* I2S поверх SPI3 (см. HAL)          */
@@ -143,6 +147,14 @@ void HAL_I2S_MspInit(I2S_HandleTypeDef *hi2s)
     gpio.Pull = GPIO_PULLDOWN;
     gpio.Alternate = GPIO_AF7_SPI3;
     HAL_GPIO_Init(GPIOB, &gpio);
+#if defined(BOARD_VARIANT_ES8311)
+    /* PB5 — I2S3_SD: выход к DAC ES8311 (DI). */
+    gpio.Pin = GPIO_PIN_5;
+    gpio.Mode = GPIO_MODE_AF_PP;
+    gpio.Pull = GPIO_NOPULL;
+    gpio.Alternate = GPIO_AF6_SPI3;
+    HAL_GPIO_Init(GPIOB, &gpio);
+#endif
 #endif
 }
 
@@ -199,9 +211,14 @@ void MIC_Init(void)
     hi2s3.Init.Mode = I2S_MODE_MASTER_TX;   /* полный дуплекс через ext */
 #endif
     hi2s3.Init.Standard = I2S_STANDARD_PHILLIPS;
+#if defined(BOARD_VARIANT_ES8311)
+    /* ES8311 в этом варианте настроен на 16-битный слот. */
+    hi2s3.Init.DataFormat = I2S_DATAFORMAT_16B;
+#else
     /* 32-битный слот: INMP441 отдаёт 24 бита именно в такое окно.
      * В буфере DMA — одно слово на слот, кадр = два слова. */
     hi2s3.Init.DataFormat = I2S_DATAFORMAT_32B;
+#endif
     hi2s3.Init.MCLKOutput = I2S_MCLKOUTPUT_DISABLE;
     /* HAL для I2S3 на F411 не умеет считать частоту: HAL_RCCEx_GetPeriphCLKFreq
      * возвращает 0, и инициализация падает с HAL_I2S_ERROR_PRESCALER.
@@ -248,7 +265,12 @@ void MIC_Init(void)
      *   16-битный слот (кадр 32 бита): BCLK = 500 кГц → fs ≈ 15.6 кГц, DIV=15
      *   32-битный слот (кадр 64 бита): BCLK надо 1.024 МГц → DIV=7 (≈1.07 МГц)
      * INMP441 отдаёт данные в 32-битном слоте, поэтому по умолчанию ставим его. */
+#if defined(BOARD_VARIANT_ES8311)
+    /* 16-кГц 16-битный слот; при измеренной частоте ядра ~15 МГц DIV=14. */
+    SPI3->I2SPR = 14U;
+#else
     SPI3->I2SPR = (hi2s3.Init.DataFormat == I2S_DATAFORMAT_16B) ? 15U : 7U;
+#endif
     /* Такт при загрузке НЕ включаем: микрофон включается только вместе
      * с режимом (визуализация/ассистент) — командой CMD:micrun. */
     __HAL_I2S_DISABLE(&hi2s3);
@@ -256,8 +278,17 @@ void MIC_Init(void)
 
     memset(mic_tx, 0, sizeof(mic_tx));
     mic_ready = 1;
+#if defined(BOARD_VARIANT_ES8311)
+    if (ES8311_Init() != 0) {
+        chat_send("[MIC] ES8311 не инициализировался");
+    } else {
+        chat_send("[MIC] I2S3+ES8311 готов: PB3=BCLK, PA15=WS, PB4=DO,"
+                  " PB5=DI, PB12=SD усилителя; включение: CMD:micrun");
+    }
+#else
     chat_send("[MIC] I2S3 готов: PB3=BCLK, PA15=WS, PB5=вход (такт выключен,"
               " включение: CMD:micrun)");
+#endif
 }
 
 int MIC_Capture(uint16_t *buf, uint16_t n)
@@ -405,7 +436,23 @@ static uint16_t mic_extract(const uint32_t *buf, uint16_t words, int16_t *out, u
 
 static uint16_t mic_poll_left(int16_t *out, uint16_t n)
 {
-#if MIC_USE_SD_PB5
+#if defined(BOARD_VARIANT_ES8311)
+    /* Вход ES8311 — I2S3ext (PB4). DMA расширенного блока не работает,
+     * поэтому читаем DR опросом; берём левый слот по SR.CHSIDE. */
+    SPI_TypeDef *ext = I2SxEXT(SPI3);
+    CLEAR_BIT(ext->CR2, SPI_CR2_RXDMAEN);
+    uint16_t got = 0;
+    uint32_t guard = 0;
+    while (got < n && guard < 4000000U) {
+        guard++;
+        if (ext->SR & SPI_SR_RXNE) {
+            int left = ((ext->SR & SPI_SR_CHSIDE) == 0);
+            int16_t v = (int16_t)(ext->DR & 0xFFFFU);
+            if (left) out[got++] = mic_apply_gain(v);
+        }
+    }
+    return got;
+#elif MIC_USE_SD_PB5
     /* Данные уже лежат в циклическом DMA-буфере — ничего не теряется.
      * Просто снимаем копию и применяем усиление. */
     return mic_extract(mic_dma, MIC_DMA_WORDS, out, n);
@@ -570,6 +617,20 @@ void MIC_ClockOnly(int on)
         }
         return;
 #endif
+#if defined(BOARD_VARIANT_ES8311)
+        /* Только TX DMA: он генерирует BCLK/WS для кодека. Приём I2S3ext
+         * идёт опросом DR в mic_poll_left(), поэтому RX DMA не нужен. */
+        HAL_StatusTypeDef st = HAL_I2S_Transmit_DMA(&hi2s3, mic_tx,
+                                    (uint16_t)(sizeof(mic_tx) / sizeof(mic_tx[0])));
+        if (st == HAL_OK) {
+            __HAL_I2SEXT_ENABLE(&hi2s3);
+            mic_dma_running = 1;
+            mic_led(1);
+            chat_send("[MIC] ES8311 I2S идёт: BCLK≈1.0 МГц, WS≈16 кГц. Стоп: CMD:micstop");
+        } else {
+            chat_send("[MIC] ES8311 I2S DMA не запустился");
+        }
+#else
         HAL_StatusTypeDef st = HAL_I2SEx_TransmitReceive_DMA(&hi2s3, mic_tx, mic_rx,
                                                              sizeof(mic_rx) / sizeof(mic_rx[0]));
         if (st == HAL_OK) {
@@ -578,6 +639,7 @@ void MIC_ClockOnly(int on)
         } else {
             chat_send("[MIC] DMA не запустился");
         }
+#endif
     } else {
         HAL_I2S_DMAStop(&hi2s3);
         __HAL_I2SEXT_DISABLE(&hi2s3);
@@ -658,6 +720,24 @@ uint16_t MIC_GetWaveform(int16_t *out, uint16_t n)
     return mic_extract(mic_dma, MIC_DMA_WORDS, out, n);
 }
 
+static void mic_send_samples(const int16_t *smp, uint16_t n)
+{
+    static const char hx[] = "0123456789ABCDEF";
+    uint16_t k = 0;
+    mic_line[k++] = MIC_STREAM_OP;
+    for (uint16_t i = 0; i < n; i++) {
+        uint16_t u = (uint16_t)smp[i];
+        mic_line[k++] = hx[(u >> 12) & 0x0FU];
+        mic_line[k++] = hx[(u >>  8) & 0x0FU];
+        mic_line[k++] = hx[(u >>  4) & 0x0FU];
+        mic_line[k++] = hx[ u        & 0x0FU];
+    }
+    mic_line[k++] = '\r';
+    mic_line[k++] = '\n';
+    if (chat_send_nb((const uint8_t *)mic_line, k)) mic_frames_sent++;
+    else mic_drop_cnt++;
+}
+
 void MIC_RunStep(void)
 {
     /* Поток: редкие короткие вспышки (50 мс раз в 2 с) — заметно, если
@@ -670,6 +750,15 @@ void MIC_RunStep(void)
     }
 
     if (!mic_run || !mic_ready || !mic_stream_on) { mic_half_ready = 0; return; }
+
+#if defined(BOARD_VARIANT_ES8311)
+    /* DMA у I2S3ext не работает: забираем 64 отсчёта ESP-кодека опросом
+     * DR (функция блокирует примерно на 4 мс — как и половина DMA-буфера). */
+    static int16_t smp_es[MIC_HALF_SAMPLES];
+    uint16_t n_es = mic_poll_left(smp_es, MIC_HALF_SAMPLES);
+    if (n_es) mic_send_samples(smp_es, n_es);
+    return;
+#endif
 
     uint8_t half = mic_half_ready;
     if (!half) return;
@@ -689,21 +778,7 @@ void MIC_RunStep(void)
     uint16_t n = mic_extract(src, MIC_HALF_WORDS, smp, MIC_HALF_SAMPLES);
     if (n == 0) return;
 
-    static const char hx[] = "0123456789ABCDEF";
-    uint16_t k = 0;
-    mic_line[k++] = MIC_STREAM_OP;
-    for (uint16_t i = 0; i < n; i++) {
-        uint16_t u = (uint16_t)smp[i];
-        mic_line[k++] = hx[(u >> 12) & 0x0FU];
-        mic_line[k++] = hx[(u >>  8) & 0x0FU];
-        mic_line[k++] = hx[(u >>  4) & 0x0FU];
-        mic_line[k++] = hx[ u        & 0x0FU];
-    }
-    mic_line[k++] = '\r';
-    mic_line[k++] = '\n';
-
-    if (chat_send_nb((const uint8_t *)mic_line, k)) mic_frames_sent++;
-    else mic_drop_cnt++;
+    mic_send_samples(smp, n);
 }
 
 /* Прямая установка делителя I2SPR (калибровка частоты). */

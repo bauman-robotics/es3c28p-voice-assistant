@@ -120,8 +120,14 @@
  *   1 — PB5 (I2S3_SD, около основного блока, DMA работает штатно)  ← рекомендуется
  *   0 — PB4 (I2S3ext_SD, полный дуплекс; DMA у расширенного блока не работает,
  *       приходится опрашивать DR и терять отсчёты — звук выходит «шумным») */
+#if defined(BOARD_VARIANT_ES8311)
+/* Вариант ES8311: PB5 — выход к DAC (DI), PB4 — вход от ADC (DO).
+ * Тот же I2S3, но full-duplex. */
+#define MIC_USE_SD_PB5     0
+#else
 #ifndef MIC_USE_SD_PB5
 #define MIC_USE_SD_PB5     1
+#endif
 #endif
 
 /* Подавление сетевой наводки гребёнкой y[n]=x[n]-x[n-D], D = fs/частота.
@@ -333,5 +339,9 @@
 #endif /* CONFIG_H */
 
 /* Идентификация платы и прошивки для CMD:info. */
+#if defined(BOARD_VARIANT_ES8311)
+#define BOARD_HW   "F411-ILI9341-ES8311-NS4150B"
+#else
 #define BOARD_HW   "F411-ILI9341-INMP441"
+#endif
 #define FW_VERSION "2026.12.22"

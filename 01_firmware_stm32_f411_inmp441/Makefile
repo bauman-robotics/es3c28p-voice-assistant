@@ -28,8 +28,13 @@ OPT = -O2
 #######################################
 # paths
 #######################################
-# Build path
+# Build path: от варианта платы зависит и каталог, и профиль
+VARIANT ?= inmp441
+ifeq ($(VARIANT),es8311)
+BUILD_DIR = build/es8311
+else
 BUILD_DIR = build
+endif
 
 ######################################
 # source
@@ -62,6 +67,7 @@ Core/Src/ui_demo.c \
 Core/Src/touch_test.c \
 Core/Src/config_store.c \
 Core/Src/mic_i2s.c \
+Core/Src/es8311.c \
 Core/Src/link_peer.c \
 Core/Src/cmd_bin.c \
 Core/Src/ui_image.c \
@@ -96,6 +102,8 @@ Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_tim_ex.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_spi.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_i2s_ex.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_i2s.c \
+Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_i2c.c \
+Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_i2c_ex.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_uart.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_pcd.c \
 Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_pcd_ex.c \
@@ -160,7 +168,8 @@ AS_DEFS =
 C_DEFS =  \
 -DUSE_HAL_DRIVER \
 -DSTM32F411xE \
--DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE
+-DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
+$(if $(filter es8311,$(VARIANT)),-DBOARD_VARIANT_ES8311,-DBOARD_VARIANT_INMP441)
 
 
 # AS includes

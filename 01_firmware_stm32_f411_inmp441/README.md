@@ -14,19 +14,36 @@
 ## Сборка
 
 ```bash
-./build.sh
+./build.sh              # INMP441 (по умолчанию)
+./build.sh es8311       # ES8311 + NS4150B
 # или вручную:
 export PATH=$HOME/projects/07_Manipulator_no_BLDC_motors/.armgcc/wrap:$PATH
-make -j$(nproc)
+make -j$(nproc) VARIANT=es8311
 ```
 
-Результат: `build/LGVL_STM32F411.bin` (~343 КБ). Для сборки нужен
+Результат:
+
+- `build/LGVL_STM32F411.bin` — INMP441;
+- `build/es8311/LGVL_STM32F411.bin` — ES8311 + NS4150B.
+
+Для сборки нужен
 `arm-none-eabi-gcc`; на этой машине он находится в `.armgcc` проекта 07.
+
+## Варианты платы
+
+`VARIANT=inmp441` — I2S3 RX с INMP441 (PB5 вход).
+
+`VARIANT=es8311` — ES8311/NS4150B: I2C1 PB6/PB7 (адрес 0x18), I2S3
+full-duplex (PB4 — DO, PB5 — DI), PB12 — SD усилителя, MCLK берётся
+из BCK (PA8 не используется). В этом варианте работает приём микрофона
+через ES8311; DAC инициализируется, но хост-тракт воспроизведения TTS
+пока не подключён.
 
 ## Прошивка
 
 ```bash
-./flash.sh
+./flash.sh              # INMP441
+./flash.sh es8311       # ES8311 + NS4150B
 ```
 
 Нужен ST-Link, подключённый по SWD. После прошивки плата появляется как

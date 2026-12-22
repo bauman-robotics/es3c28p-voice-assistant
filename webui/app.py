@@ -1331,8 +1331,12 @@ class AudioPlayer:
                 self._proc = proc
                 await self._begin(self._rate)
                 idx = 0
-                prebuffer = 7
-                chunk_samples = 2048
+                # STM32: кольцо 1024 сэмпла (61 мс). Большие чанки 2048 и
+                # prebuffer=7 переполняли кольцо/давали паузы 122 мс → звук
+                # «прерывался». TTS уже шлёт 512/prebuffer=1; делаем так же.
+                is_stm = (BOARD == "stm32")
+                prebuffer = 1 if is_stm else 7
+                chunk_samples = 512 if is_stm else 2048
                 last_save = time.monotonic()
                 while True:
                     if gen != self._gen or self._stop:

@@ -26,6 +26,8 @@
 - [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
   простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
   без активного вывода.
+- [15_current_status.md](15_current_status.md) — сводка текущего состояния:
+  решённые и нерешённые проблемы, рабочие прошивки и следующие шаги.
 - [14_i2s3ext_dma_channel3.md](14_i2s3ext_dma_channel3.md) — I2S3ext DMA:
   правильный I2S3_EXT_RX = Stream0 Channel3 / Stream2 Channel2; Channel0
   был ошибкой, после исправления DMA-микрофон работает.

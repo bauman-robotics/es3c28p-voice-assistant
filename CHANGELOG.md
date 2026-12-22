@@ -1707,3 +1707,11 @@
 - Проверено Stream0+Channel3: samples 16740; ESP hello, INMP441, gain5:
   rms 531, 300–1000 Гц 74%, клиппинг 0%. Документ:
   `docs/stm32/14_i2s3ext_dma_channel3.md`.
+
+
+### 2026-12-22 — сводка текущего состояния
+- Новый документ `docs/stm32/15_current_status.md`: рабочие/экспериментальные
+  прошивки, решённые проблемы (моно/стерео, фаза тона, amp-off,
+  DMA TX alignment, I2S3ext DMA Channel3, формат INMP441) и нерешённые
+  (единый runtime audio16/mic32, mic polling после переключения, boot
+  16-bit, 32-bit ES8311 DAC, shutdown INMP441, ES8311 ADC).

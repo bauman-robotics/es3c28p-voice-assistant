@@ -321,6 +321,10 @@ void MIC_Init(void)
     memset(mic_tx, 0, sizeof(mic_tx));
     mic_ready = 1;
 #if defined(BOARD_VARIANT_ES8311)
+#if defined(BOARD_NO_ES8311)
+    /* Изолированный тест: ES8311 не инициализируется вообще. */
+    chat_send("[MIC] тест: INMP441 на PB4, ES8311 не инициализируется");
+#else
     if (ES8311_Init() != 0) {
         chat_send("[MIC] ES8311 не инициализировался");
     } else {
@@ -332,6 +336,7 @@ void MIC_Init(void)
                   " PB5=DI, PB12=SD усилителя; включение: CMD:micrun");
 #endif
     }
+#endif
 #else
     chat_send("[MIC] I2S3 готов: PB3=BCLK, PA15=WS, PB5=вход (такт выключен,"
               " включение: CMD:micrun)");

@@ -347,7 +347,9 @@
 
 /* Идентификация платы и прошивки для CMD:info. */
 #if defined(BOARD_VARIANT_ES8311)
-#if defined(BOARD_INMP441_INPUT)
+#if defined(BOARD_NO_ES8311)
+#define BOARD_HW   "F411-ILI9341-INMP441-PB4-NOES8311"
+#elif defined(BOARD_INMP441_INPUT)
 #define BOARD_HW   "F411-ILI9341-ES8311-NS4150B-INMP441"
 #else
 #define BOARD_HW   "F411-ILI9341-ES8311-NS4150B"

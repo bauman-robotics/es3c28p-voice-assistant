@@ -165,11 +165,11 @@ static void handle_cmd(const char *cmd)
         char b[256];
         int n = snprintf(b, sizeof(b),
             "INFO:{\"board\":\"STM32F411\",\"hw\":\"%s\",\"fw\":\"%s\","
-            "\"uid\":\"%08lX%08lX%08lX\"}\r\n",
+            "\"uid\":\"%08lX%08lX%08lX\",\"rate\":%d}\r\n",
             BOARD_HW, FW_VERSION,
             (unsigned long)HAL_GetUIDw0(),
             (unsigned long)HAL_GetUIDw1(),
-            (unsigned long)HAL_GetUIDw2());
+            (unsigned long)HAL_GetUIDw2(), BOARD_SAMPLE_RATE);
         if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
         return;
     }

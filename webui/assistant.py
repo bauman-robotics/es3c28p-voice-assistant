@@ -356,6 +356,9 @@ class Assistant:
         self._sup = sup                 # async функция (method, path, body)
         self._port = port
         self._baud = baud
+        # Частота потока платы: INMP441/ESP отдают 16740, ES8311 — 16000.
+        # Уточняется из CMD:info при старте (см. _start_locked).
+        self.board_rate = BOARD_RATE
         # состояние ФВЧ (постоянная составляющая входа)
         self._dc_x1 = 0.0
         self._dc_y1 = 0.0
@@ -539,7 +542,7 @@ class Assistant:
             "clip_ok": self.clip_ok,
             "voice_cmds": self.voice_cmds[-20:],
             "screen": self.screen,
-            "rate": BOARD_RATE,
+            "rate": self.board_rate,
             "model": self._model_path.name,   # что реально загружено
             "asr_backend": self.asr_backend,
             "llm_mode": self.llm_mode,
@@ -705,6 +708,26 @@ class Assistant:
         self.dropped = 0
         self._ring_clear()
 
+        # Уточняем частоту потока у платы (CMD:info). Старые прошивки без
+        # поля rate остаются на 16740 (INMP441/ESP).
+        try:
+            bi = await self._sup("POST", "/api/board/info",
+                                 {"port": self._port}, timeout=5)
+            info = bi.get("info") or {}
+            hw = str(info.get("hw") or "")
+            br = int(info.get("rate") or 0)
+            is_es8311 = "ES8311" in hw
+            # Старые прошивки STM32 ещё не отдают rate; определяем ES8311 по hw.
+            if br == 0 and is_es8311:
+                br = 16000
+            if br in (16000, 16740, 24000):
+                self.board_rate = br
+            # x64 подобран для INMP441; ES8311 клипует. Ограничиваем x8 и здесь,
+            # чтобы это работало даже на старой прошивке без защиты в МК.
+            if is_es8311 and self.gain > 3:
+                self.gain = 3
+        except Exception:
+            pass
         self.loading = True
         self._ready_logged = False
         import time as _t
@@ -1673,9 +1696,9 @@ class Assistant:
                 if len(buf) >= 4096:
                     block = np.array(buf[:4096], dtype=np.int16)
                     del buf[:4096]
-                    x16 = resample(block, BOARD_RATE, VOSK_RATE)
+                    x16 = resample(block, self.board_rate, VOSK_RATE)
                     self.level = float(np.sqrt(np.mean(block.astype(np.float32) ** 2)))
-                    self.seconds += len(block) / BOARD_RATE
+                    self.seconds += len(block) / self.board_rate
                     self.blocks += 1
                     if not self._ready_logged and self.running \
                             and not self.loading and self.blocks >= 3:
@@ -1914,8 +1937,8 @@ class LiveSink:
                     block = np.array(buf[:4096], dtype=np.int16)
                     del buf[:4096]
                     self.level = float(np.sqrt(np.mean(block.astype(np.float32) ** 2)))
-                    self.seconds += len(block) / BOARD_RATE
-                    x16 = resample(block, BOARD_RATE, VOSK_RATE)
+                    self.seconds += len(block) / self.board_rate
+                    x16 = resample(block, self.board_rate, VOSK_RATE)
                     if self._proc and self._proc.stdin:
                         self._proc.stdin.write(x16.tobytes())
                         await self._proc.stdin.drain()

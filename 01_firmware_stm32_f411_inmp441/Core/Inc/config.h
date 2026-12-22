@@ -354,3 +354,12 @@
 #define BOARD_HW   "F411-ILI9341-INMP441"
 #endif
 #define FW_VERSION "2026.12.22"
+
+/* Частота, с которой плата отдаёт поток микрофона в CMD:micstream.
+ * INMP441/I2S3 (32-битный слот, I2SPR=7) — 16740 Гц;
+ * ES8311 (16-битный слот, I2SPR=14) — 16000 Гц. */
+#if defined(BOARD_VARIANT_ES8311)
+#define BOARD_SAMPLE_RATE 16000
+#else
+#define BOARD_SAMPLE_RATE 16740
+#endif

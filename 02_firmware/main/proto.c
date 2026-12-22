@@ -289,7 +289,7 @@ static void handle_cmd(const char *cmd)
         char b[256];
         int n = snprintf(b, sizeof(b),
             "INFO:{\"board\":\"ESP32S3\",\"hw\":\"%s\",\"fw\":\"%s\","
-            "\"uid\":\"%02X%02X%02X%02X%02X%02X\"}",
+            "\"uid\":\"%02X%02X%02X%02X%02X%02X\",\"rate\":16740}",
             BOARD_HW, FW_VERSION,
             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
         if (n > 0) proto_send_line(b);

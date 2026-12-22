@@ -6,6 +6,8 @@
   подключения модуля WeAct ES8311 + NS4150B к Blackpill F411.
 - [03_es8311_tone_test.md](03_es8311_tone_test.md) — проверка тона 1 кГц
   с динамика ESP32, запись микрофоном ES8311 и причина «игл» (x64).
+- [04_board_comparison.md](04_board_comparison.md) — сравнение ES8311 и
+  INMP441: тон 1 кГц, три готовые фразы, частота потока и клиппинг.
 - Распиновка INMP441/дисплея/тача:
   [45_pinout.md](../../01_firmware_stm32_f411_inmp441/info/45_pinout.md)
 - Выводы MSP2807: [00_pinouts.md](../../01_firmware_stm32_f411_inmp441/info/00_pinouts.md)

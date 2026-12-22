@@ -4,6 +4,8 @@
   аудиотракта: INMP441, ES8311/NS4150B, две I2S-линии, AEC/шумоподавление.
 - [02_es8311_f411_connections.txt](02_es8311_f411_connections.txt) — таблица
   подключения модуля WeAct ES8311 + NS4150B к Blackpill F411.
+- [03_es8311_tone_test.md](03_es8311_tone_test.md) — проверка тона 1 кГц
+  с динамика ESP32, запись микрофоном ES8311 и причина «игл» (x64).
 - Распиновка INMP441/дисплея/тача:
   [45_pinout.md](../../01_firmware_stm32_f411_inmp441/info/45_pinout.md)
 - Выводы MSP2807: [00_pinouts.md](../../01_firmware_stm32_f411_inmp441/info/00_pinouts.md)

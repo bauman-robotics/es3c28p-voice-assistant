@@ -506,7 +506,7 @@ static int16_t mic_apply_gain(int16_t v)
     /* Страховка: сдвиг >= 32 — неопределённое поведение в C, а на ARM это
      * ноль. Именно так «пропадали» все отсчёты, когда DMA затирал
      * mic_gain_shift и в него попадал отсчёт (например 63188). */
-    if (sh > 6) sh = 6;
+    if (sh > MIC_GAIN_SHIFT_MAX) sh = MIC_GAIN_SHIFT_MAX;
     else if (sh < -4) sh = -4;
     if (sh > 0) {
         a = (int32_t)v << sh;
@@ -521,7 +521,15 @@ static int16_t mic_apply_gain(int16_t v)
 void MIC_SetGainShift(int g)
 {
     if (g < -4) g = -4;
-    if (g > 6) g = 6;
+#if defined(BOARD_VARIANT_ES8311)
+    /* x64 от host-настроек (для INMP441) перегружает ES8311: ограничиваем x8. */
+    if (g > MIC_GAIN_SHIFT_MAX) {
+        chat_send("[MIC] ES8311: усиление ограничено x8 (x64 клипует)");
+        g = MIC_GAIN_SHIFT_MAX;
+    }
+#else
+    if (g > MIC_GAIN_SHIFT_MAX) g = MIC_GAIN_SHIFT_MAX;
+#endif
     mic_gain_shift = g;
     char b[96];
     int k;
@@ -583,15 +591,17 @@ void MIC_ClockOnly(int on)
 {
     if (!mic_ready) { chat_send("[MIC] не готов"); return; }
     if (on) {
-#if MIC_USE_SD_PB5
         /* Идемпотентность: повторный micrun НЕ перезапускает DMA. Иначе любой
          * опрос уровня из GUI (CMD:micrun каждые 400 мс) рвёт поток и даёт
-         * в записи одиночные «иглы» — проверено: 25 игл за 4 с. */
+         * в записи одиночные «иглы» — проверено: 25 игл за 4 с.
+         * Это одинаково важно и для INMP441 DMA, и для ES8311 (TX DMA + опрос
+         * I2S3ext): повторный запуск оставлял ext-приёмник в мусоре. */
         if (mic_dma_running) {
             mic_led(1);                    /* такт идёт — лампа горит */
             chat_send("[MIC] приём уже идёт (перезапуск не нужен)");
             return;
         }
+#if MIC_USE_SD_PB5
         /* Повторный запуск без «стоп» раньше возвращал HAL_BUSY, и уровень
          * молча показывал нули. Теперь всегда сначала останавливаем. */
         HAL_I2S_DMAStop(&hi2s3);

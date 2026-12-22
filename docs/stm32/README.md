@@ -1,0 +1,11 @@
+# STM32F411: документация по железу
+
+- [01_two_mics_inmp441_es8311.md](01_two_mics_inmp441_es8311.md) — варианты
+  аудиотракта: INMP441, ES8311/NS4150B, две I2S-линии, AEC/шумоподавление.
+- [02_es8311_f411_connections.txt](02_es8311_f411_connections.txt) — таблица
+  подключения модуля WeAct ES8311 + NS4150B к Blackpill F411.
+- Распиновка INMP441/дисплея/тача:
+  [45_pinout.md](../../01_firmware_stm32_f411_inmp441/info/45_pinout.md)
+- Выводы MSP2807: [00_pinouts.md](../../01_firmware_stm32_f411_inmp441/info/00_pinouts.md)
+- Схемы: [../../kicad/blackpill_f411_ili9341](../../kicad/blackpill_f411_ili9341)
+  и [../../kicad/blackpill_f411_ili9341_es8311](../../kicad/blackpill_f411_ili9341_es8311)

@@ -14,3 +14,11 @@
 5. [05_voice_llm_tts_intermediate.md](05_voice_llm_tts_intermediate.md) — промежуточные результаты тестов Piper/Yandex/Silero.
 
 6. [06_wifi_autonomous_agent_prompt.md](06_wifi_autonomous_agent_prompt.md) — промпт агенту на автономный WiFi-режим платы.
+
+7. [07_asr_ring_phrase_log.md](07_asr_ring_phrase_log.md) — циклический
+   аудиобуфер и синхронный JSONL-лог распознанных фраз.
+8. [08_two_stream_command_mode.md](08_two_stream_command_mode.md) — основной
+   и командный потоки Vosk.
+9. [09_board_info.md](09_board_info.md) — идентификация плат, HW/FW/UID.
+10. [stm32/](stm32/README.md) — железо STM32F411: INMP441 и ES8311/NS4150B,
+   распиновки и варианты аудиотракта.

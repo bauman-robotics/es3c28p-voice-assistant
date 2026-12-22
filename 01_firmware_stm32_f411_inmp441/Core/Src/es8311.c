@@ -148,7 +148,12 @@ int ES8311_Init(void)
     err |= rd(0x31, &reg);
     reg &= (uint8_t)~0x60;
     err |= wr(0x31, reg);                  /* unmute DAC */
-    /* Микрофонный усилитель: 0x16 уже 0x24 (gain 6 дБ?); оставляем. */
+
+    /* ЭКСПЕРИМЕНТ 1 (регистры): 0x1C=0x4A вместо 0x6A.
+     * 0x6A: EQ bypass=1, ADC_HPF=1 (dynamic HPF), HPFS2=0x0A.
+     * 0x4A: ADC_HPF=0 (freeze offset), HPFS2=0x0A — пробуем вернуть низ.
+     * Смотреть DC-смещение и полосу 50–200 Гц. Для отката вернуть 0x6A. */
+    err |= wr(0x1C, 0x4A);
     if (err) goto fail;
 
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);  /* включить NS4150B */

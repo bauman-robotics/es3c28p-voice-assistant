@@ -195,6 +195,10 @@ int ES8311_Init(void)
     err |= wr(0x17, 0xBF);
     err |= wr(0x0E, 0x02);
     err |= wr(0x12, 0x00);
+#if defined(BOARD_INMP441_INPUT)
+    /* Только DAC: гасим аналоговый АЦП (bias/ref), DAC-цепи оставляем. */
+    err |= wr(0x12, 0x30);
+#endif
     err |= wr(0x14, 0x1A);
     err |= wr(0x0D, 0x01);
     err |= wr(0x15, 0x40);
@@ -218,7 +222,11 @@ int ES8311_Init(void)
 
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);  /* включить NS4150B */
     s_ready = 1;
+#if defined(BOARD_INMP441_INPUT)
+    chat_send("[ES8311] готов: I2C 0x18, I2S 16-bit, только DAC, NS4150B SD=PB12; микрофон INMP441 на PB4");
+#else
     chat_send("[ES8311] готов: I2C 0x18, I2S 16k/16bit, ADC+DAC, NS4150B SD=PB12");
+#endif
     return 0;
 
 fail:

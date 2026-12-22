@@ -85,3 +85,16 @@ CMD:tone <freq> <ms>         # совместимость: короткий то
 AUDIO_END (0x09)` реализован: PCM s16le mono 16 кГц, кольцо 1024 сэмпла,
 DMA TX ES8311. Host для STM32 шлёт пачки по 512 сэмплов с темпом реального
 времени; работают приветствие и ответы LLM через `/api/speaker/play`.
+
+
+## Вариант es8311_inmp441 (ES8311 DAC + INMP441)
+
+```bash
+./build.sh es8311_inmp441
+# build/es8311_inmp441/LGVL_STM32F411.bin
+```
+
+ES8311 — только ЦАП/усилитель NS4150B (DI=PB5, I2C PB6/PB7), его АЦП
+выключен. Микрофон — INMP441: SCK=PB3, WS=PA15, SD=PB4 (I2S3ext), L/R=GND,
+VDD=3V3. Flash/board name в CMD:info:
+`hw=F411-ILI9341-ES8311-NS4150B-INMP441`, `name=stm32f411_maket-board`.

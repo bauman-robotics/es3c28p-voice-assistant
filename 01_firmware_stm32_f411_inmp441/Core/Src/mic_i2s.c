@@ -300,8 +300,13 @@ void MIC_Init(void)
     if (ES8311_Init() != 0) {
         chat_send("[MIC] ES8311 не инициализировался");
     } else {
+#if defined(BOARD_INMP441_INPUT)
+        chat_send("[MIC] ES8311 DAC + INMP441 готов: PB3=BCLK, PA15=WS,"
+                  " PB4=INMP441 SD, PB5=ES8311 DI, PB12=SD усилителя");
+#else
         chat_send("[MIC] I2S3+ES8311 готов: PB3=BCLK, PA15=WS, PB4=DO,"
                   " PB5=DI, PB12=SD усилителя; включение: CMD:micrun");
+#endif
     }
 #else
     chat_send("[MIC] I2S3 готов: PB3=BCLK, PA15=WS, PB5=вход (такт выключен,"

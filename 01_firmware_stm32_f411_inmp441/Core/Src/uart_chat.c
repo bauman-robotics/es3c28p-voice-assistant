@@ -244,9 +244,10 @@ static void handle_cmd(const char *cmd)
     if (strcmp(cmd, "info") == 0) {
         char b[256];
         int n = snprintf(b, sizeof(b),
-            "INFO:{\"board\":\"STM32F411\",\"hw\":\"%s\",\"fw\":\"%s\","
+            "INFO:{\"board\":\"STM32F411\",\"name\":\"%s\","
+            "\"hw\":\"%s\",\"fw\":\"%s\","
             "\"uid\":\"%08lX%08lX%08lX\",\"rate\":%d}\r\n",
-            BOARD_HW, FW_VERSION,
+            BOARD_NAME, BOARD_HW, FW_VERSION,
             (unsigned long)HAL_GetUIDw0(),
             (unsigned long)HAL_GetUIDw1(),
             (unsigned long)HAL_GetUIDw2(), BOARD_SAMPLE_RATE);

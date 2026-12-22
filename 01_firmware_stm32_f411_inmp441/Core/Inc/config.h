@@ -348,8 +348,10 @@
 /* Идентификация платы и прошивки для CMD:info. */
 #if defined(BOARD_VARIANT_ES8311)
 #define BOARD_HW   "F411-ILI9341-ES8311-NS4150B"
+#define BOARD_NAME "stm32f411_maket-board"
 #else
 #define BOARD_HW   "F411-ILI9341-INMP441"
+#define BOARD_NAME "stm32f411_inmp441"
 #endif
 #define FW_VERSION "2026.12.22"
 

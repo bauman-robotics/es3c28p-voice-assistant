@@ -649,6 +649,11 @@
                 <option value="6">x64</option>
               </select>
             </label>
+            <label>Громкость ответов
+              <input type="range" id="asr-tts-vol" min="0" max="100" value="33"
+                     style="vertical-align:middle" oninput="asrVolumeInput()">
+              <span class="muted" id="asr-tts-vol-val">33%</span>
+            </label>
             <label>Метка микрофона
               <input type="text" id="asr-mic-marker" maxlength="20"
                      placeholder="." style="width:70px" onchange="asrSaveSettings()">
@@ -1085,15 +1090,20 @@ async function readBoardInfo() {
     const r = await api('/api/board/info', null, 'GET');
     if (r.ok && r.info) {
       const i = r.info;
-      pill('p-boardinfo', 'плата: ' + (i.board || '?') + ' · ' + (i.hw || '?') +
+      const bname = i.name || i.board || '?';
+      pill('p-boardinfo', 'плата: ' + bname + ' · ' + (i.hw || '?') +
            ' · fw ' + (i.fw || '?'), 'ok');
       if (el) el.title = 'UID ' + (i.uid || '?');
+      document.title = bname + ' — окно платы';
       const isEs = String(i.hw || '').toUpperCase().includes('ES8311');
       const esBtn = $('tabbtn-es');
       if (esBtn) esBtn.style.display = isEs ? '' : 'none';
       if (isEs) setTimeout(esRefresh, 0);
     } else {
-      pill('p-boardinfo', 'плата: версия недоступна' + (r.detail ? ' (' + r.detail + ')' : ''), 'warn');
+      pill('p-boardinfo', 'плата: STM32F411 (старая прошивка)' +
+           (boardInfoPort ? ' · ' + boardInfoPort : '') +
+           (r.detail ? ' (' + r.detail + ')' : ''), 'warn');
+      if (boardInfoPort) document.title = 'STM32F411 old — ' + boardInfoPort;
     }
   } catch (e) {
     pill('p-boardinfo', 'плата: ошибка чтения версии', 'err');
@@ -2253,6 +2263,24 @@ async function asrLoadModels() {
     if (info) info.textContent = (r.models || []).length ? '' : 'нет моделей в data/models';
   } catch (e) { /* тихо: сервер мог ещё не подняться */ }
 }
+async function asrLoadVolume() {
+  try {
+    const r = await api('/api/assistant/volume', null, 'GET');
+    if (r.ok) {
+      const el = $('asr-tts-vol'); if (el) el.value = String(r.percent);
+      const lab = $('asr-tts-vol-val'); if (lab) lab.textContent = r.percent + '%';
+    }
+  } catch (e) {}
+}
+let _ttsVolTimer = null;
+function asrVolumeInput() {
+  const el = $('asr-tts-vol'); if (!el) return;
+  const v = Number(el.value);
+  const lab = $('asr-tts-vol-val'); if (lab) lab.textContent = v + '%';
+  clearTimeout(_ttsVolTimer);
+  _ttsVolTimer = setTimeout(() => api('/api/assistant/volume', {percent: v}), 150);
+}
+asrLoadVolume();
 asrLoadModels();
 asrLoadPrompts();
 windowSettingsRefresh();

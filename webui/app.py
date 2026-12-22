@@ -200,7 +200,7 @@ async def sup(method: str, path: str, payload: dict | None = None,
 
 
 # выбранный пользователем порт; None — автоматический выбор
-_port_override: str | None = None
+_port_override: str | None = os.environ.get("STM32_PORT") or None
 _port_disabled = False
 
 

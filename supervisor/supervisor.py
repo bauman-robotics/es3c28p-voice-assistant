@@ -784,6 +784,15 @@ def identify_port(body: dict) -> dict:
             "legacy": legacy, "id": ident, "text": text[-2000:]}
 
 
+def _byid_serial(p: dict) -> str:
+    """Серийник STM32/ESP из /dev/serial/by-id (UID-подобный)."""
+    for x in (p.get("by_id") or []):
+        m = re.search(r"CDC_([0-9A-Fa-f]{16,32})-if", str(x))
+        if m:
+            return m.group(1)
+    return ""
+
+
 def _byid_board(p: dict) -> str:
     text = " ".join(str(x) for x in (p.get("by_id") or [])).lower()
     if "espressif" in text:
@@ -811,7 +820,9 @@ def identify_boards() -> dict:
             byb = _byid_board(p)
             if byb != "unknown":
                 out.append({**p, "board": byb, "legacy": (byb == "stm32"),
-                            "id": f"by-id:{byb}", "error": ""})
+                            "id": f"by-id:{byb}",
+                            "usb_serial": _byid_serial(p),
+                            "error": ""})
                 continue
             r = identify_port({"port": p["device"]})
             board = r.get("board", "unknown") if r.get("ok") else "unknown"
@@ -1186,6 +1197,20 @@ def _run_stm32_script(name: str, env: dict | None = None,
     return {"ok": r.returncode == 0, "rc": r.returncode, "detail": out[-2000:]}
 
 
+def _set_webui_port(webui_port: int, dev: str) -> bool:
+    """Привязать окно к порту; webui может быть занят стартом ассистента."""
+    for _ in range(20):
+        try:
+            r = _http_json(f"http://127.0.0.1:{webui_port}/api/port", "POST",
+                           {"device": dev}, timeout=5)
+            if r.get("port") == dev:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.25)
+    return False
+
+
 def board_service_control(board: str, action: str) -> dict:
     if board not in ("esp32", "stm32", "stm32_old") or action not in ("start", "stop", "restart"):
         return {"ok": False, "detail": f"неизвестное действие: {board}/{action}"}
@@ -1231,6 +1256,7 @@ def board_service_control(board: str, action: str) -> dict:
                 "STM32_PROJECT": str(STM32_PROJECT),
                 "STM32_WEBUI_PORT": str(webui_port),
             }
+            env["STM32_PORT"] = dev
             if instance:
                 env["STM32_WEBUI_INSTANCE"] = instance
             r = _run_stm32_script("start.sh", env)
@@ -1243,9 +1269,14 @@ def board_service_control(board: str, action: str) -> dict:
             if _service_get(f"http://127.0.0.1:{webui_port}/api/state"):
                 break
             time.sleep(0.2)
-        _http_json(f"http://127.0.0.1:{webui_port}/api/port", "POST",
-                   {"device": dev}, timeout=5)
-        ok = True
+        ok = _set_webui_port(webui_port, dev)
+        if not ok:
+            log_event(f"service/{svc_key}/start", False,
+                      f"webui {webui_port} не привязался к {dev}")
+            return {"ok": False,
+                    "detail": f"webui :{webui_port} не привязался к {dev}",
+                    "board": svc_key, "action": action,
+                    "services": board_services_status()}
     else:
         env = {}
         if instance:

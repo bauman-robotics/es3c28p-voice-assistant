@@ -98,15 +98,10 @@
     </div>
     <div class="board" id="card-logic">
       <h3>Лог-анализатор</h3>
-      <div class="rows" id="rows-logic">
-        <div><span class="k">сервис</span><span>…</span></div>
-      </div>
       <div class="actions">
-        <button id="start-logic" onclick="service('logic','start')">▶ Запустить сервис захвата :8097</button>
-        <button id="stop-logic" class="ghost" onclick="service('logic','stop')">■ Остановить :8097 и PulseView</button>
         <button id="open-logic" class="btn ghost" onclick="openLogicGui()">↗ Открыть PulseView</button>
       </div>
-      <p class="muted" style="margin:8px 0 0">:8097 — бэкенд захвата Saleae/DSLogic (проект 36), не окно температуры :8098. :8095 — наш супервизор. Кнопка PulseView — отдельное родное GUI.</p>
+      <p class="muted" style="margin:8px 0 0">Родное GUI PulseView (sigrok), драйвер Saleae Logic16. Захват и визуализация — в самом PulseView; отдельного сервиса захвата в нашем супервизоре пока нет.</p>
     </div>
     <div class="board" id="card-stm32_old">
       <h3>STM32F411 — второе окно</h3>
@@ -162,7 +157,7 @@ async function refreshServices() {
   try {
     const s = await j('/api/services');
     if (s && s.boards) {
-      for (const key of ['esp32', 'stm32', 'stm32_old', 'logic']) {
+      for (const key of ['esp32', 'stm32', 'stm32_old']) {
         if (!s.boards[key]) continue;
         SVC[key] = s.boards[key];
         rows(key, s.boards[key]);
@@ -231,7 +226,7 @@ async function service(board, action) {
       method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'
     });
     $('message').textContent = r.ok ? 'Готово' : ('Ошибка: ' + (r.detail || '?'));
-    if (r.services) for (const key of ['esp32','stm32','stm32_old','logic']) {
+    if (r.services) for (const key of ['esp32','stm32','stm32_old']) {
       if (!r.services.boards[key]) continue;
       SVC[key] = r.services.boards[key]; rows(key, SVC[key]);
     }

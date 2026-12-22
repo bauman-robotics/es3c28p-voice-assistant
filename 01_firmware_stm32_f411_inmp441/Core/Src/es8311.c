@@ -239,10 +239,13 @@ int ES8311_Init(void)
     err |= wr(0x1B, 0x0A);
     err |= wr(0x1C, 0x6A);
 #if defined(BOARD_ES8311_ADC_MIC)
-    /* Аналоговый микрофон на MIC1P/MIC1N: LINSEL=0, PGA=12 дБ. */
-    err |= wr(0x14, 0x04);
+    /* Аналоговый микрофон MIC1 (дифф.): LINSEL=1, PGA=0 дБ;
+     * 0x44=0x08 — ADC data на DO (а не ADC2DAC). */
+    err |= wr(0x14, 0x10);
+    err |= wr(0x44, 0x08);
 #else
     err |= wr(0x14, 0x14);
+    err |= wr(0x44, 0x58);
 #endif
     if (err) goto fail;
 

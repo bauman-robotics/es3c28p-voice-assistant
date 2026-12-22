@@ -26,6 +26,9 @@
 - [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
   простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
   без активного вывода.
+- [23_es8311_adc_test_result.md](23_es8311_adc_test_result.md) — ES8311
+  ADC на DO в 32-bit DMA: цифра идёт, аналоговый микрофон даёт шум;
+  INMP441 оставлен рабочим.
 - [22_agent_handoff.md](22_agent_handoff.md) — handoff новому агенту:
   карта плат, железо, логический анализатор, методика, грабли и остаток.
 - [21_micrun_stops_audio.md](21_micrun_stops_audio.md) — остановка звука

@@ -120,6 +120,9 @@ static uint16_t mic_extract(const uint32_t *buf, uint16_t words, int16_t *out, u
 /* Чтение DR приёмника опросом (определение ниже). */
 static uint16_t mic_poll_fill(void);
 static int16_t  mic_apply_gain(int16_t v);
+#if defined(BOARD_VARIANT_ES8311)
+static void mic_tone_fill_half(unsigned half);
+#endif
 /* Метки этапов инициализации: если плата зависла, отладчик покажет, на каком */
 volatile uint32_t mic_stage;
 volatile uint32_t mic_err;      /* код возврата HAL_I2S_Init */
@@ -975,7 +978,10 @@ void MIC_AudioStop(void)
 void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s)
 {
 #if defined(BOARD_VARIANT_ES8311)
-    if (hi2s->Instance == SPI3) audio_tx_fill(0);
+    if (hi2s->Instance == SPI3) {
+        if (mic_tone_on) mic_tone_fill_half(0);
+        else audio_tx_fill(0);
+    }
 #else
     (void)hi2s;
 #endif
@@ -984,10 +990,37 @@ void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s)
 void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s)
 {
 #if defined(BOARD_VARIANT_ES8311)
-    if (hi2s->Instance == SPI3) audio_tx_fill(1);
+    if (hi2s->Instance == SPI3) {
+        if (mic_tone_on) mic_tone_fill_half(1);
+        else audio_tx_fill(1);
+    }
 #else
     (void)hi2s;
 #endif
+}
+
+/* Фаза тона в кадрах; обновляется на каждой DMA-половине, поэтому
+ * повтор буфера не даёт скачка фазы/щелчков каждые 256 кадров. */
+static float mic_tone_phase;
+
+static void mic_tone_fill_half(unsigned half)
+{
+    if (!mic_tone_on) return;
+    int amp = mic_tone_vol * 327;
+    if (amp < 0) amp = 0;
+    if (amp > 32767) amp = 32767;
+    /* половина буфера = 128 стереокадров (по два слова на кадр) */
+    unsigned base = half * 256U;
+    for (unsigned i = 0; i < 128U; i++) {
+        float ph = 2.0f * 3.14159265f * (float)mic_tone_freq
+                   * mic_tone_phase / (float)BOARD_SAMPLE_RATE;
+        int16_t v = (int16_t)(sinf(ph) * (float)amp);
+        mic_tx_put(base + 2U * i,      v);   /* L */
+        mic_tx_put(base + 2U * i + 1U, v);   /* R: то же моно */
+        mic_tone_phase += 1.0f;
+        if (mic_tone_phase >= (float)BOARD_SAMPLE_RATE)
+            mic_tone_phase -= (float)BOARD_SAMPLE_RATE;
+    }
 }
 
 static void mic_tone_fill(void)
@@ -996,17 +1029,9 @@ static void mic_tone_fill(void)
         memset(mic_tx, 0, sizeof(mic_tx));
         return;
     }
-    int amp = mic_tone_vol * 327;
-    if (amp < 0) amp = 0;
-    if (amp > 32767) amp = 32767;
-    unsigned frames = (unsigned)(sizeof(mic_tx) / sizeof(mic_tx[0])) / 2U;
-    for (unsigned i = 0; i < frames; i++) {
-        float ph = 2.0f * 3.14159265f * (float)mic_tone_freq
-                   * (float)i / (float)BOARD_SAMPLE_RATE;
-        int16_t v = (int16_t)(sinf(ph) * (float)amp);
-        mic_tx_put(2U * i,      v);   /* L */
-        mic_tx_put(2U * i + 1U, v);   /* R: то же моно */
-    }
+    mic_tone_phase = 0.0f;
+    mic_tone_fill_half(0);
+    mic_tone_fill_half(1);
 }
 
 void MIC_ToneOn(int freq, int vol_pct)

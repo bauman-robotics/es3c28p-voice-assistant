@@ -21,6 +21,8 @@
 - [10_i2s3ext_dma_polling_modes.md](10_i2s3ext_dma_polling_modes.md) —
   I2S3ext: DMA не работает, polling 32-bit INMP441 работает с gain 0;
   план чередования 16-bit динамик / 32-bit микрофон.
+- [11_stm32_tone_phase.md](11_stm32_tone_phase.md) — щелчки внутреннего
+  тона: скачок фазы на границе DMA-буфера, исправление через DMA-callback.
 - Распиновка INMP441/дисплея/тача:
   [45_pinout.md](../../01_firmware_stm32_f411_inmp441/info/45_pinout.md)
 - Выводы MSP2807: [00_pinouts.md](../../01_firmware_stm32_f411_inmp441/info/00_pinouts.md)

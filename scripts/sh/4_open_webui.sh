@@ -45,16 +45,31 @@ else
   "$ROOT/1_supervisor_start.sh" || fail "не удалось запустить supervisor"
 fi
 
+# Окно супервизора показываем сразу, не дожидаясь платы.
+if [ "$NO_BROWSER" = 0 ]; then
+  command -v xdg-open >/dev/null 2>&1 || fail "нет xdg-open"
+  xdg-open "$SUP_URL/" >/dev/null 2>&1 || fail "не удалось открыть окно супервизора"
+  sleep 0.3
+fi
+
 # 2. Определить, какие платы реально подключены (CMD:id / CMD:micseq).
-BOARDS_RAW="$("$PY" "$ROOT/scripts/python/board_ports.py" "$SUP_URL")" \
-  || fail "не удалось опросить платы"
-mapfile -t BOARDS <<< "$BOARDS_RAW"
+#    Даём USB до ~60 с: плата может определиться уже после запуска супервизора
+#    и окна ассистента иначе не откроются (STM32 legacy особенно).
 ESP_DEV=""
 STM_DEV=""
-for line in "${BOARDS[@]}"; do
-  set -- $line
-  [ "$1" = "esp32" ] && ESP_DEV="${2:-}"
-  [ "$1" = "stm32" ] && STM_DEV="${2:-}"
+for _attempt in $(seq 1 120); do
+  ESP_DEV=""
+  STM_DEV=""
+  BOARDS_RAW="$("$PY" "$ROOT/scripts/python/board_ports.py" "$SUP_URL" 2>/dev/null)" \
+    || BOARDS_RAW=""
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    set -- $line
+    [ "$1" = "esp32" ] && ESP_DEV="${2:-}"
+    [ "$1" = "stm32" ] && STM_DEV="${2:-}"
+  done <<< "$BOARDS_RAW"
+  if [ -n "$ESP_DEV" ] || [ -n "$STM_DEV" ]; then break; fi
+  sleep 0.5
 done
 
 # 3. ESP32 webui :8078 — только если ESP32 подключена.
@@ -82,9 +97,6 @@ fi
 
 # 5. Окно супервизора + окна подключённых плат.
 if [ "$NO_BROWSER" = 0 ]; then
-  command -v xdg-open >/dev/null 2>&1 || fail "нет xdg-open"
-  xdg-open "$SUP_URL/" >/dev/null 2>&1 || fail "не удалось открыть окно супервизора"
-  sleep 0.3
   if [ -n "$ESP_DEV" ]; then
     xdg-open "$WEBUI_URL/" >/dev/null 2>&1 || fail "не удалось открыть окно ESP32"
     sleep 0.2

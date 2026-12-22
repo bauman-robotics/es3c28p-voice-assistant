@@ -184,3 +184,12 @@ TORCH_HOME="$PWD/data/models/tts/silero" .venv-silero/bin/python tools/silero_sa
 - `POST /api/es/gain {gain:0..6}` — цифровое усиление x1…x64 сразу на плату.
 
 GUI: вкладка **ES8311** показывается, если `CMD:info` вернул `hw=...ES8311...`.
+
+
+## Потоковое аудио STM32
+
+STM32 (VARIANT=es8311) принимает тот же протокол, что и ESP32:
+`AUDIO_BEGIN (0x07) → AUDIO_DATA (0x08) → AUDIO_END (0x09)`, PCM s16le
+mono 16 кГц. Для STM32 host использует маленькие пачки (512 сэмплов) из-за
+кольца 1024 сэмпла. Работают `/api/speaker/play`, `/api/speaker/tone`,
+приветствие и ответы LLM.

@@ -22,6 +22,9 @@
 #define BIN_OP_IMG_END   0x04   /* завершить картинку                */
 #define BIN_OP_TEXT      0x05   /* utf-8 текст в окно                */
 #define BIN_OP_CMD       0x06   /* utf-8 команда (без префикса CMD:) */
+#define BIN_OP_AUDIO_BEGIN 0x07 /* u32 rate, u16 ch, u16 bits */
+#define BIN_OP_AUDIO_DATA  0x08 /* PCM s16le mono */
+#define BIN_OP_AUDIO_END   0x09 /* конец потока */
 
 /* Размер полезной нагрузки кадра */
 #define BIN_MAX_PAYLOAD  1088

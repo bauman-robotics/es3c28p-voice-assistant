@@ -84,6 +84,11 @@ void MIC_ToneSetVol(int vol_pct);
 /* Совместимость: короткий тон на ms. */
 void MIC_PlayTone(int freq, int ms);
 
+/* Потоковое аудио на DAC ES8311 (COBS AUDIO_BEGIN/DATA/END). */
+void MIC_AudioBegin(int rate, int channels, int bits);
+void MIC_AudioData(const uint8_t *pcm, uint32_t len);
+void MIC_AudioEnd(void);
+
 /* Прямая проверка лампы на плате (CMD:led 0|1). */
 void MIC_LedTest(int on);
 

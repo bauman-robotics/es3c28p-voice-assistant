@@ -900,12 +900,13 @@ async def _send_audio(port: str, pcm: bytes, rate: int) -> None:
                   {"port": port, "baud": BAUD, "hex": begin.hex()}, timeout=30)
     if not r.get("ok", False):
         raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
-    chunks = [pcm[i:i + 4096] for i in range(0, len(pcm), 4096)]
-    # 16 КБ данных = 8192 отсчётов = 341 мс при 24 кГц. Прежние 4 пачки
-    # давали запас меньше половины кольца платы и на длинных фразах
-    # заканчивались провалами на стыках HTTP-запросов. 7 пачек заполняют
-    # почти всё кольцо (16 384 отсчёта = 683 мс).
-    prebuffer = 7
+    # STM32: кольцо всего 1024 сэмпла (64 мс) и SRAM впритык, поэтому
+    # отправляем маленькие пачки по 512 сэмплов с реальным темпом.
+    # ESP32: большое кольцо, можно отправлять пачками по 4096 байт.
+    is_stm = (BOARD == "stm32")
+    chunk_bytes = 1024 if is_stm else 4096
+    chunks = [pcm[i:i + chunk_bytes] for i in range(0, len(pcm), chunk_bytes)]
+    prebuffer = 0 if is_stm else 7
     for idx, chunk in enumerate(chunks):
         frames = []
         for j in range(0, len(chunk), 1024):

@@ -6,6 +6,7 @@
 #include "cmd_bin.h"
 #include "ui_image.h"
 #include "uart_chat.h"
+#include "mic_i2s.h"
 #include "config.h"
 
 #include <string.h>
@@ -151,6 +152,23 @@ static void bin_dispatch(const uint8_t *p, int n)
         bin_reply(BIN_OP_CMD, 0, NULL, 0);
         break;
     }
+
+    case BIN_OP_AUDIO_BEGIN: {
+        if (n >= 9) {
+            uint32_t rate = (uint32_t)p[1] | ((uint32_t)p[2] << 8) |
+                            ((uint32_t)p[3] << 16) | ((uint32_t)p[4] << 24);
+            uint16_t ch = (uint16_t)p[5] | ((uint16_t)p[6] << 8);
+            uint16_t bits = (uint16_t)p[7] | ((uint16_t)p[8] << 8);
+            MIC_AudioBegin((int)rate, ch, bits);
+        }
+        break;
+    }
+    case BIN_OP_AUDIO_DATA:
+        MIC_AudioData(p + 1, (uint32_t)(n - 1));
+        break;
+    case BIN_OP_AUDIO_END:
+        MIC_AudioEnd();
+        break;
 
     case BIN_OP_TEXT:
         chat_show_text((const char *)(p + 1));

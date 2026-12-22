@@ -565,6 +565,34 @@ static int mic_tone_freq = 1000;
 static int mic_tone_vol = 2;       /* 0..100 %, амплитуда синуса */
 static int mic_tone_owned;         /* тон сам запустил такт */
 
+/* Потоковое TTS/аудио в DAC. DMA циркулирует по mic_tx[512]; колбэки
+ * заполняют половины из кольца. Кольцо 1024 сэмпла = 64 мс при 16 кГц,
+ * поэтому host шлёт маленькие пачки с паузами (см. _send_audio в webui). */
+#define AUDIO_RING_SAMPLES 1024U
+static uint16_t audio_ring[AUDIO_RING_SAMPLES];
+static volatile uint16_t audio_head;
+static volatile uint16_t audio_tail;
+static volatile int audio_play_active;
+static volatile int audio_ending;
+static int audio_owned_clock;
+
+static void audio_tx_fill(unsigned half)
+{
+    if (!audio_play_active) return;
+    unsigned base = half * 256U;
+    for (unsigned i = 0; i < 256U; i++) {
+        uint16_t v = 0;
+        if (audio_tail != audio_head) {
+            v = audio_ring[audio_tail];
+            audio_tail = (uint16_t)((audio_tail + 1U) % AUDIO_RING_SAMPLES);
+        }
+        mic_tx[base + i] = v;
+    }
+    if (audio_ending && audio_head == audio_tail) {
+        audio_play_active = 0;
+    }
+}
+
 /* Лампа на плате (PC13, горит при низком уровне):
  *   ровно горит        — такт I2S идёт, поток выключен;
  *   редкие короткие вспышки — идёт поток звука на хост;
@@ -671,6 +699,10 @@ void MIC_ClockOnly(int on)
         mic_dma_running = 0;
         mic_tone_on = 0;
         mic_tone_owned = 0;
+        audio_play_active = 0;
+        audio_ending = 0;
+        audio_head = audio_tail = 0;
+        audio_owned_clock = 0;
         memset(mic_tx, 0, sizeof(mic_tx));
         mic_led(0);                        /* такта нет — лампа погашена */
         mic_stream_on = 0;
@@ -681,6 +713,80 @@ void MIC_ClockOnly(int on)
 
 void MIC_Run(int on) { mic_run = on ? 1 : 0; MIC_ClockOnly(on); }
 int  MIC_RunActive(void) { return mic_run && mic_ready; }
+
+void MIC_AudioBegin(int rate, int channels, int bits)
+{
+#if defined(BOARD_VARIANT_ES8311)
+    if (!mic_ready) { chat_send("[AUDIO] MIC не готов"); return; }
+    if (rate != 16000 || channels != 1 || bits != 16) {
+        chat_send("[AUDIO] поддерживается только 16000/1/16");
+        return;
+    }
+    mic_tone_on = 0;
+    audio_head = audio_tail = 0;
+    audio_ending = 0;
+    audio_play_active = 1;
+    if (!mic_run) {
+        MIC_Run(1);
+        audio_owned_clock = 1;
+    } else if (!mic_dma_running) {
+        MIC_ClockOnly(1);
+        audio_owned_clock = 1;
+    } else {
+        audio_owned_clock = 0;
+    }
+#else
+    (void)rate; (void)channels; (void)bits;
+    chat_send("[AUDIO] только для варианта es8311");
+#endif
+}
+
+void MIC_AudioData(const uint8_t *pcm, uint32_t len)
+{
+#if defined(BOARD_VARIANT_ES8311)
+    if (!audio_play_active || !pcm) return;
+    for (uint32_t i = 0; i + 1U < len; i += 2U) {
+        uint16_t v = (uint16_t)pcm[i] | ((uint16_t)pcm[i + 1U] << 8U);
+        uint16_t next = (uint16_t)((audio_head + 1U) % AUDIO_RING_SAMPLES);
+        if (next == audio_tail) break;      /* переполнение — отбрасываем */
+        audio_ring[audio_head] = v;
+        audio_head = next;
+    }
+#else
+    (void)pcm; (void)len;
+#endif
+}
+
+void MIC_AudioEnd(void)
+{
+#if defined(BOARD_VARIANT_ES8311)
+    audio_ending = 1;
+    if (audio_head == audio_tail) audio_play_active = 0;
+    if (audio_owned_clock && !mic_stream_on && mic_run) {
+        /* дадим DMA доиграть последние 64 мс, остановка ниже — в основном
+         * цикле/по следующему AUDIO_BEGIN; пока просто не трогаем такт */
+    }
+#else
+#endif
+}
+
+void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s)
+{
+#if defined(BOARD_VARIANT_ES8311)
+    if (hi2s->Instance == SPI3) audio_tx_fill(0);
+#else
+    (void)hi2s;
+#endif
+}
+
+void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s)
+{
+#if defined(BOARD_VARIANT_ES8311)
+    if (hi2s->Instance == SPI3) audio_tx_fill(1);
+#else
+    (void)hi2s;
+#endif
+}
 
 static void mic_tone_fill(void)
 {
@@ -705,6 +811,9 @@ void MIC_ToneOn(int freq, int vol_pct)
     if (freq >= 50 && freq <= 7000) mic_tone_freq = freq;
     if (vol_pct >= 0 && vol_pct <= 100) mic_tone_vol = vol_pct;
     mic_tone_on = 1;
+    audio_play_active = 0;
+    audio_ending = 0;
+    audio_head = audio_tail = 0;
     if (!mic_run) {
         MIC_Run(1);
         mic_tone_owned = 1;

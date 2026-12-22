@@ -234,6 +234,10 @@ static void handle_cmd(const char *cmd)
         MIC_PlayTone(freq, ms);
         return;
     }
+    if (strcmp(cmd, "audioparams") == 0) {
+        chat_send("[AUDIO] rate=16000 notch=0 vol=70");
+        return;
+    }
     if (strcmp(cmd, "info") == 0) {
         char b[256];
         int n = snprintf(b, sizeof(b),

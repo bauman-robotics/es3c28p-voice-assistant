@@ -102,11 +102,11 @@
         <div><span class="k">сервис</span><span>…</span></div>
       </div>
       <div class="actions">
-        <button id="start-logic" onclick="service('logic','start')">▶ Запустить сервис</button>
-        <button id="stop-logic" class="ghost" onclick="service('logic','stop')">■ Остановить</button>
+        <button id="start-logic" onclick="service('logic','start')">▶ Запустить сервис захвата :8097</button>
+        <button id="stop-logic" class="ghost" onclick="service('logic','stop')">■ Остановить :8097 и PulseView</button>
         <button id="open-logic" class="btn ghost" onclick="openLogicGui()">↗ Открыть PulseView</button>
       </div>
-      <p class="muted" style="margin:8px 0 0">Родное GUI PulseView (sigrok); сервис захвата :8097 (Saleae/DSLogic).</p>
+      <p class="muted" style="margin:8px 0 0">:8097 — бэкенд захвата Saleae/DSLogic (проект 36), не окно температуры :8098. :8095 — наш супервизор. Кнопка PulseView — отдельное родное GUI.</p>
     </div>
     <div class="board" id="card-stm32_old">
       <h3>STM32F411 — второе окно</h3>

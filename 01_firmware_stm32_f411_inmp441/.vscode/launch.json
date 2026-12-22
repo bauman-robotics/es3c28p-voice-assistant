@@ -1,0 +1,38 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug STM32",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/LGVL_STM32F411.elf",
+            "args": [],
+            "stopAtEntry": false,  // Мы сами управляем остановкой
+            "cwd": "${workspaceFolder}",
+            "environment": [],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "miDebuggerPath": "arm-none-eabi-gdb",
+            "miDebuggerServerAddress": "localhost:3333",
+            "targetArchitecture": "arm",
+            "setupCommands": [
+                {
+                    "text": "monitor reset halt",
+                    "ignoreFailures": true
+                },
+                {
+                    "text": "monitor mww 0x40003000 0x0000CCCC",  // Отключить IWDG
+                    "ignoreFailures": true
+                },
+                {
+                    "text": "break main",
+                    "ignoreFailures": true
+                },
+                {
+                    "text": "continue",
+                    "ignoreFailures": true
+                }
+            ]
+        }
+    ]
+}

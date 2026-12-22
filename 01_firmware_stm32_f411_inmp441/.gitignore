@@ -1,0 +1,43 @@
+# Build artifacts
+build/
+*.o
+*.d
+*.lst
+*.map
+*.elf
+*.bin
+*.hex
+*.a
+
+# STM32CubeIDE
+*.launch
+*.cproject
+*.project
+
+# VSCode
+#.vscode/settings.json
+#.vscode/launch.json
+
+# Temporary files
+*.tmp
+*.swp
+*.bak
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# LVGL cache
+_lv_cache_*
+
+# STM32CubeMX backup
+*_backup.ioc
+
+
+examples/
+
+temp_projects/

@@ -1776,7 +1776,7 @@ async def _get_assistant():
         if not port:
             raise HTTPException(409, "нет порта")
         _asst = Assistant(sup, port, BAUD, ASSISTANT_MODEL)
-        _asst.native_micmarker = (BOARD == "esp32")
+        _asst.native_micmarker = (BOARD in ("esp32", "stm32"))
         _asst.llm_chat = _assistant_llm_chat
         _asst.speak = _assistant_llm_speak
         _asst.speak_phrase = _assistant_phrase_wav

@@ -58,7 +58,8 @@ REMOTE_MIC_DIR = PROJ / "data" / "stm32_mic"
 # Профиль платы: для ESP32 доступны IDF-сборка/прошивка, для STM32 пока
 # только UART/ST-Link/окно (сборка и прошивка STM32 отключены).
 if BOARD == "stm32":
-    FW_DIR = STM32_PROJECT / "ILI9341_stm32f411_LVGL"
+    # Локальная копия STM32-прошивки (раньше жила в проекте 31).
+    FW_DIR = PROJ / "01_firmware_stm32_f411_inmp441"
     FW_BIN = FW_DIR / "build" / "LGVL_STM32F411.bin"
     FW_ELF = FW_DIR / "build" / "LGVL_STM32F411.elf"
 else:

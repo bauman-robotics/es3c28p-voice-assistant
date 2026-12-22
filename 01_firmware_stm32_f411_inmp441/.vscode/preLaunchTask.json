@@ -1,0 +1,17 @@
+{
+    "label": "🔧 Prepare Debug (preLaunch)",
+    "type": "shell",
+    "command": "bash",
+    "args": [
+        "-c",
+        "echo 'Preparing debug session...' && " +
+        "pkill -f openocd 2>/dev/null; sleep 1 && " +
+        "openocd -f interface/stlink.cfg -f target/stm32f4x.cfg -c 'init' -c 'reset halt' & " +
+        "echo 'OpenOCD started. Starting debugger in 2 seconds...' && " +
+        "sleep 2"
+    ],
+    "options": {
+        "cwd": "${workspaceFolder}"
+    },
+    "problemMatcher": []
+}

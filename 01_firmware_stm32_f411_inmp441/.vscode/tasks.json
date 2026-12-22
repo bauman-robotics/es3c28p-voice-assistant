@@ -1,0 +1,165 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "🔨 Build",
+            "type": "shell",
+            "command": "make",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "shared",
+                "clear": false
+            },
+            "problemMatcher": [
+                {
+                    "owner": "cpp",
+                    "fileLocation": [
+                        "relative",
+                        "${workspaceFolder}"
+                    ],
+                    "pattern": {
+                        "regexp": "^(.*):(\\d+):(\\d+):\\s+(warning|error):\\s+(.*)$",
+                        "file": 1,
+                        "line": 2,
+                        "column": 3,
+                        "severity": 4,
+                        "message": 5
+                    }
+                }
+            ]
+        },
+        {
+            "label": "🧹 Clean",
+            "type": "shell",
+            "command": "make",
+            "args": ["clean"],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": "build",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "shared",
+                "clear": false,
+                "close": true
+            }
+        },        
+        {
+            "label": "N1 (st-flash)",
+            "type": "shell",
+            "command": "st-flash",
+            "args": ["--reset", "write", "build/LGVL_STM32F411.bin", "0x08000000"],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": "build",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": false,
+                "panel": "shared"
+            }
+        },        
+        {
+            "label": "Check Ports",
+            "type": "shell",
+            "command": "bash",
+            "args": [
+                "-c",
+                "for port in 3333 4444 6666; do echo Port $port: $(netstat -tlnp 2>/dev/null | grep :$port && echo IN USE || echo FREE); done"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "panel": "shared",
+                "clear": true
+            }
+        },        
+        {
+            "label": "Kill OpenOCD",
+            "type": "shell",
+            "command": "pkill",
+            "args": ["-f", "openocd"],
+            "problemMatcher": [],
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "panel": "shared",
+                "clear": true
+            }
+        },
+        {
+            "label": "Start OpenOCD",
+            "type": "shell",
+            "command": "openocd",
+            "args": [
+                "-f", "/usr/share/openocd/scripts/interface/stlink.cfg",
+                "-f", "/usr/share/openocd/scripts/target/stm32f4x.cfg"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "isBackground": true,
+            "problemMatcher": [],
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "panel": "dedicated",
+                "close": false
+            }
+        },
+        {
+            "label": "Debug Session",
+            "type": "shell",
+            "command": "bash",
+            "args": [
+                "-c",
+                "echo '=== Starting Debug Session ==='; " +
+                "echo '1. Stopping OpenOCD...'; " +
+                "pkill -f openocd 2>/dev/null; sleep 1; " +
+                "echo '2. Starting OpenOCD...'; " +
+                "cd '${workspaceFolder}'; " +
+                "openocd -f /usr/share/openocd/scripts/interface/stlink.cfg " +
+                "-f /usr/share/openocd/scripts/target/stm32f4x.cfg " +
+                "-c 'tcl_port 6667' " +
+                "-c 'telnet_port 4445' " +
+                "-c 'init' -c 'reset halt' & " +
+                "OPENOCD_PID=$!; " +
+                "sleep 3; " +
+                "echo '3. Connecting GDB...'; " +
+                "arm-none-eabi-gdb -q " +
+                "-ex 'target extended-remote localhost:3333' " +
+                "-ex 'monitor reset halt' " +
+                "-ex 'load' " +
+                "-ex 'break main' " +
+                "-ex 'continue' " +
+                "build/New_TOUCHGFX.elf; " +
+                "echo '4. Cleaning up...'; " +
+                "kill $OPENOCD_PID 2>/dev/null || true"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "group": "build",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": true,
+                "panel": "dedicated",
+                "close": false
+            }
+        }
+    ]
+}

@@ -1,0 +1,26 @@
+{
+    "configurations": [
+        {
+            "name": "Final_STM32_TouchGFX",
+            "includePath": [
+                //"${workspaceFolder}/Core/Inc",
+                //"${workspaceFolder}/TouchGFX/App",
+                //"${workspaceFolder}/TouchGFX/target/generated",
+                //"${workspaceFolder}/TouchGFX/target",
+                "${workspaceFolder}/Drivers/STM32F4xx_HAL_Driver/Inc",
+                "${workspaceFolder}/Drivers/STM32F4xx_HAL_Driver/Inc/Legacy",
+                "${workspaceFolder}/Drivers/CMSIS/Device/ST/STM32F4xx/Include",
+                "${workspaceFolder}/Drivers/CMSIS/Include"
+            ],
+            "defines": [
+                "USE_HAL_DRIVER",
+                "STM32F411xE"
+            ],
+            "compilerPath": "arm-none-eabi-gcc",
+            "cStandard": "c11",
+            "cppStandard": "c++11",
+            "intelliSenseMode": "gcc-arm"
+        }
+    ],
+    "version": 4
+}

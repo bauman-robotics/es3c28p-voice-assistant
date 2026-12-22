@@ -58,6 +58,24 @@ static uint32_t mic_frames_sent;          /* сколько половин уш�
 static uint32_t mic_drop_cnt;             /* половины, не ушедшие (CDC занят) */
 static int mic_stream_on;                 /* отдавать ли поток на хост */
 
+#if defined(BOARD_VARIANT_ES8311)
+/* Кольцо последних отсчётов ES8311 для экрана визуализации:
+ * I2S3ext читается опросом, поэтому waveform нельзя брать из DMA. */
+#define MIC_WAVE_RING 512U
+static int16_t  mic_wave_ring[MIC_WAVE_RING];
+static uint16_t mic_wave_head;
+static uint16_t mic_wave_count;
+
+static void mic_wave_push(const int16_t *x, uint16_t n)
+{
+    for (uint16_t i = 0; i < n; i++) {
+        mic_wave_ring[mic_wave_head] = x[i];
+        mic_wave_head = (uint16_t)((mic_wave_head + 1U) % MIC_WAVE_RING);
+        if (mic_wave_count < MIC_WAVE_RING) mic_wave_count++;
+    }
+}
+#endif
+
 /* Извлечение отсчётов фиксированным шагом 4 слова (фаза определяется один раз
  * и держится до перезапуска). Эвристика «первое ненулевое после нуля» давала
  * сдвиг на полслова всякий раз, когда сам отсчёт оказывался равен нулю. */
@@ -717,7 +735,16 @@ int MIC_CombActive(void) { return mic_comb_on; }
 uint16_t MIC_GetWaveform(int16_t *out, uint16_t n)
 {
     if (!mic_ready || out == NULL || n == 0) return 0;
+#if defined(BOARD_VARIANT_ES8311)
+    if (n > MIC_WAVE_RING) n = MIC_WAVE_RING;
+    if (n > mic_wave_count) n = mic_wave_count;
+    uint16_t start = (uint16_t)((mic_wave_head + MIC_WAVE_RING - n) % MIC_WAVE_RING);
+    for (uint16_t i = 0; i < n; i++)
+        out[i] = mic_wave_ring[(start + i) % MIC_WAVE_RING];
+    return n;
+#else
     return mic_extract(mic_dma, MIC_DMA_WORDS, out, n);
+#endif
 }
 
 static void mic_send_samples(const int16_t *smp, uint16_t n)
@@ -749,16 +776,21 @@ void MIC_RunStep(void)
         if (want != mic_led_on) mic_led(want);
     }
 
-    if (!mic_run || !mic_ready || !mic_stream_on) { mic_half_ready = 0; return; }
-
 #if defined(BOARD_VARIANT_ES8311)
-    /* DMA у I2S3ext не работает: забираем 64 отсчёта ESP-кодека опросом
-     * DR (функция блокирует примерно на 4 мс — как и половина DMA-буфера). */
+    /* I2S3ext читаем опросом всегда, пока включён такт: даже когда поток
+     * на хост выключен, кольцо нужно экрану визуализации. */
+    if (!mic_run || !mic_ready) { mic_half_ready = 0; return; }
     static int16_t smp_es[MIC_HALF_SAMPLES];
     uint16_t n_es = mic_poll_left(smp_es, MIC_HALF_SAMPLES);
-    if (n_es) mic_send_samples(smp_es, n_es);
+    if (n_es) {
+        mic_wave_push(smp_es, n_es);
+        if (mic_stream_on) mic_send_samples(smp_es, n_es);
+    }
+    mic_half_ready = 0;
     return;
 #endif
+
+    if (!mic_run || !mic_ready || !mic_stream_on) { mic_half_ready = 0; return; }
 
     uint8_t half = mic_half_ready;
     if (!half) return;

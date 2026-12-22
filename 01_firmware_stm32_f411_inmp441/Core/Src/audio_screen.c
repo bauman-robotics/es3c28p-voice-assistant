@@ -62,7 +62,11 @@ LV_FONT_DECLARE(lv_font_cyr14);
 
 #define AUD_BANDS      16
 
+#if defined(BOARD_VARIANT_ES8311)
+#define AUD_FS         16000.0f
+#else
 #define AUD_FS         16740.0f
+#endif
 #define AUD_PI         3.14159265f
 
 /* Палитра как в остальном интерфейсе (тёмно-зелёный терминал). */

@@ -26,6 +26,9 @@
 - [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
   простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
   без активного вывода.
+- [16_32bit_audio_test.md](16_32bit_audio_test.md) — изолированный тест
+  32-bit ES8311: x4/32-bit SDP недостаточно, D9 тоже не 1 кГц; 16-bit
+  восстановлен, 32-bit требует дальнейшей отладки.
 - [15_current_status.md](15_current_status.md) — сводка текущего состояния:
   решённые и нерешённые проблемы, рабочие прошивки и следующие шаги.
 - [14_i2s3ext_dma_channel3.md](14_i2s3ext_dma_channel3.md) — I2S3ext DMA:

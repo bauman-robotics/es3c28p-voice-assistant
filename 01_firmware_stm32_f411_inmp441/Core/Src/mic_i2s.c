@@ -980,7 +980,7 @@ void MIC_AudioBegin(int rate, int channels, int bits)
     }
     mic_audio_mode = 1;
 #if defined(BOARD_ES8311_32B)
-    mic_i2s_set_bits(0);       /* вывод всегда 16-bit */
+    mic_i2s_set_bits(0);       /* вывод — проверенный 16-bit */
 #endif
     mic_tone_on = 0;
     audio_head = audio_tail = 0;
@@ -1120,7 +1120,7 @@ void MIC_ToneOn(int freq, int vol_pct)
     audio_head = audio_tail = 0;
     mic_audio_mode = 1;
 #if defined(BOARD_ES8311_32B)
-    mic_i2s_set_bits(0);           /* тон — 16-bit DAC */
+    mic_i2s_set_bits(0);           /* тон — проверенный 16-bit DAC */
 #endif
     if (!mic_run) mic_run = 1;
     if (!mic_dma_running) {

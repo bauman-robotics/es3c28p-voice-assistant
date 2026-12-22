@@ -106,7 +106,9 @@ int ES8311_SetWordLength(int bits)
 {
     if (!s_ready) return -1;
     uint8_t wl = (bits == 32) ? 0x10U : 0x0CU;
-    return wr(0x09, wl) | wr(0x0A, wl);
+    /* pre_multi: для 32-bit BCLK вдвое выше, поэтому x4 (0x10), а не x8 (0x18). */
+    uint8_t clk = (bits == 32) ? 0x10U : 0x18U;
+    return wr(0x02, clk) | wr(0x09, wl) | wr(0x0A, wl);
 }
 
 int ES8311_SetPGA(int pga)

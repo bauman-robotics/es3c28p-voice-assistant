@@ -1715,3 +1715,12 @@
   DMA TX alignment, I2S3ext DMA Channel3, формат INMP441) и нерешённые
   (единый runtime audio16/mic32, mic polling после переключения, boot
   16-bit, 32-bit ES8311 DAC, shutdown INMP441, ES8311 ADC).
+
+
+### 2026-12-22 — изолированный 32-bit ES8311 тест
+- Проверен 32-bit audio (SDP WL=0x10, I2S 64 BCLK/кадр, 0x02=x4).
+  Тон 1 кГц не получен: old mic top 2223 Гц; D9 high16 top ~130 Гц.
+  Значит, 0x02+32-bit SDP недостаточно; проблема есть и в цифровом
+  32-bit TX-потоке. ES8311 32-bit не опровергнут, но и не подтверждён.
+- 16-bit audio восстановлен (`es8311_inmp441`); усилитель выключен.
+  Документ: `docs/stm32/16_32bit_audio_test.md`.

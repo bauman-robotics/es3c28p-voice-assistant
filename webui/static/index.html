@@ -117,6 +117,11 @@
               border-radius:4px;background:#12110f}
   .stream-row + .stream-row{margin-top:7px}
   .stream-row.active{border-color:var(--green);background:var(--green-l)}
+  .status-dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#555;margin-right:5px;vertical-align:middle}
+  .status-dot.ready{background:#7bc96f;box-shadow:0 0 9px #7bc96f;animation:dotpulse 1.8s ease-in-out infinite}
+  .status-dot.wait{background:#f6d32d}
+  .status-dot.err{background:#f06a6a}
+  @keyframes dotpulse{0%,100%{box-shadow:0 0 4px #7bc96f}50%{box-shadow:0 0 13px #7bc96f}}
   .stream-dot{width:9px;height:9px;border-radius:50%;background:#555}
   .stream-row.active .stream-dot{background:var(--green);box-shadow:0 0 9px var(--green)}
   .stream-name{font-size:13px;font-weight:600}
@@ -166,6 +171,7 @@
   <div class="pills">
     <div class="pill" id="p-sup">супервизор: …</div>
     <div class="pill" id="p-link">связь: проверяю…</div>
+    <div class="pill" id="p-assistant" title="Состояние ассистента и микрофона платы"><span class="status-dot" id="assistant-dot"></span><span id="assistant-dot-text">ассистент: …</span></div>
     <select id="portsel" title="порт платы" style="font-size:12px;padding:3px 6px">
       <option value="auto">авто</option>
     </select>
@@ -678,6 +684,8 @@
             <button class="ghost" onclick="asrClear()">Очистить</button>
             <button class="ghost small" id="echo-btn" onclick="echoTest()"
                     title="Записать 3 секунды с микрофона ESP32 и проиграть через динамик ESP32">🎙 Запись 3 с → динамик</button>
+            <span class="status-dot" id="asr-ready-dot" style="margin-left:4px"></span>
+            <span class="muted" id="asr-ready-text" style="white-space:nowrap">ассистент: …</span>
             <span class="muted" id="asr-status"
                   style="white-space:nowrap;flex:0 0 auto;min-width:104px">не работает</span>
           </div>
@@ -1838,7 +1846,25 @@ function streamRender(st) {
   }
 }
 
+function assistantIndicator(st) {
+  let cls = '', text = 'ассистент: остановлен';
+  if (st.error) { cls = 'err'; text = 'ассистент: ошибка'; }
+  else if (st.paused) { cls = 'wait'; text = 'ассистент: пауза'; }
+  else if (st.running && st.ready) {
+    cls = 'ready'; text = 'плата слушает · готова к диалогу';
+  } else if (st.running) { cls = 'wait'; text = 'ассистент: жду поток'; }
+  const dot = document.getElementById('assistant-dot');
+  if (dot) dot.className = 'status-dot' + (cls ? ' ' + cls : '');
+  const txt = document.getElementById('assistant-dot-text');
+  if (txt) txt.textContent = text;
+  const dot2 = document.getElementById('asr-ready-dot');
+  if (dot2) dot2.className = 'status-dot' + (cls ? ' ' + cls : '');
+  const txt2 = document.getElementById('asr-ready-text');
+  if (txt2) txt2.textContent = text;
+}
+
 function asrRender(st) {
+  assistantIndicator(st);
   const log = document.getElementById('asr-log');
   const st1 = document.getElementById('asr-status');
   const inf = document.getElementById('asr-info');

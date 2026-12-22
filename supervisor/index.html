@@ -98,8 +98,12 @@
     </div>
     <div class="board" id="card-logic">
       <h3>Лог-анализатор</h3>
+      <div class="rows" id="rows-logic">
+        <div><span class="k">присутствие</span><span id="logic-presence">…</span></div>
+      </div>
       <div class="actions">
         <button id="open-logic" class="btn ghost" onclick="openLogicGui()">↗ Открыть PulseView</button>
+        <button id="check-logic" class="ghost" onclick="checkLogic()">🔎 Проверить порты</button>
       </div>
       <p class="muted" style="margin:8px 0 0">Родное GUI PulseView (sigrok), драйвер Saleae Logic16. Захват и визуализация — в самом PulseView; отдельного сервиса захвата в нашем супервизоре пока нет.</p>
     </div>
@@ -257,9 +261,42 @@ async function openLogicGui() {
     $('message').textContent = 'PulseView: ошибка связи';
   }
 }
+async function refreshLogicPresence() {
+  const el = $('logic-presence');
+  if (!el) return;
+  try {
+    const r = await j('/api/logic/presence');
+    if (r.present) {
+      const names = (r.devices || []).map(d => d.device).join(', ') || 'найден';
+      el.innerHTML = pill('найден', 'ok') + ' ' + names;
+    } else {
+      el.innerHTML = pill('не найден', 'warn');
+    }
+  } catch (e) {
+    el.innerHTML = pill('ошибка проверки', 'warn');
+  }
+}
+async function checkLogic() {
+  const el = $('logic-presence');
+  if (el) el.textContent = 'проверяю порты…';
+  try {
+    const r = await j('/api/logic/scan', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    await refreshLogicPresence();
+    if (el) el.title = (r.scan || '').slice(0, 1000);
+    $('message').textContent = r.present
+      ? 'лог-анализатор найден: ' + (r.detail || '')
+      : 'лог-анализатор не найден на USB';
+  } catch (e) {
+    if (el) el.innerHTML = pill('ошибка проверки', 'warn');
+    $('message').textContent = 'ошибка проверки портов анализатора';
+  }
+}
 async function refreshAll() {
   await refreshStatus();
   await refreshServices();
+  await refreshLogicPresence();
   await loadBoards();
 }
 async function copyProjectPath() {
@@ -311,6 +348,7 @@ async function closeBoardWindows() {
 }
 refreshAll();
 setInterval(refreshServices, 2000);
+setInterval(refreshLogicPresence, 3000);
 setInterval(refreshStatus, 5000);
 </script>
 </body>

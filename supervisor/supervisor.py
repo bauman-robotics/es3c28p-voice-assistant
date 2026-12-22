@@ -1776,6 +1776,46 @@ SIGROK_CLI = str(PORTABLE_SIGROK) if PORTABLE_SIGROK.is_file() else (
     shutil.which("sigrok-cli") or "/usr/bin/sigrok-cli")
 
 
+def _logic_usb_devices() -> list[dict]:
+    devs = []
+    try:
+        out = subprocess.run(["lsusb"], capture_output=True, text=True,
+                             timeout=10).stdout
+    except Exception:                                  # noqa: BLE001
+        return devs
+    for line in out.splitlines():
+        low = line.lower()
+        if "saleae" in low or "21a9:" in low or "0925:3881" in low:
+            name = "Saleae Logic16" if "logic16" in low else "Saleae Logic"
+            devs.append({"device": name, "kind": "saleae", "line": line.strip()})
+        elif "2a0e:" in low:
+            devs.append({"device": "DSLogic", "kind": "dslogic", "line": line.strip()})
+    return devs
+
+
+def logic_presence() -> dict:
+    """Быстрая проверка USB-присутствия лог-анализатора (без sigrok scan)."""
+    devs = _logic_usb_devices()
+    return {"ok": True, "present": bool(devs), "devices": devs,
+            "detail": ", ".join(d["device"] for d in devs)}
+
+
+def logic_scan(body: dict | None = None) -> dict:
+    """Проверка портов/приборов: lsusb + sigrok-cli --scan."""
+    pres = logic_presence()
+    scan = ""
+    if Path(SIGROK_CLI).is_file():
+        try:
+            r = subprocess.run(_sigrok_cmd() + ["--scan"], capture_output=True,
+                               text=True, timeout=30)
+            scan = ((r.stdout or "") + (r.stderr or "")).strip()[-2000:]
+        except Exception as e:                         # noqa: BLE001
+            scan = f"ошибка сканирования: {e}"
+    else:
+        scan = "sigrok-cli не найден"
+    return {**pres, "scan": scan}
+
+
 def logic_status() -> dict:
     """Что видно: наличие sigrok-cli, прошивки и самого анализатора."""
     fw = Path("/usr/share/sigrok-firmware")
@@ -2220,6 +2260,8 @@ ROUTES = [
     ("POST", "/api/windows/close", "попросить окна плат закрыться"),
     ("POST", "/api/uart/capture", "{port,sec,baud,reset,delay} — лог UART"),
     ("GET", "/api/logic/status", "логический анализатор: sigrok-cli, прошивка, устройства"),
+    ("GET", "/api/logic/presence", "есть ли лог-анализатор на USB"),
+    ("POST", "/api/logic/scan", "проверить порты/устройства: lsusb + sigrok --scan"),
     ("POST", "/api/logic/gui/{start,stop}", "родное GUI PulseView"),
     ("POST", "/api/logic/gui/open", "{file} — открыть .sr/.vcd в PulseView"),
     ("POST", "/api/logic/capture_saleae", "{rate,samples,channels} — .sr для PulseView (Saleae)"),
@@ -2405,6 +2447,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(uart_capture(self._body()))
             elif method == "GET" and path == "/api/logic/status":
                 self._send(logic_status())
+            elif method == "GET" and path == "/api/logic/presence":
+                self._send(logic_presence())
+            elif method == "POST" and path == "/api/logic/scan":
+                self._send(logic_scan(self._body()))
             elif method == "POST" and path in ("/api/logic/gui/start", "/api/logic/gui/stop"):
                 self._send(logic_native_gui(path.rsplit("/", 1)[-1]))
             elif method == "POST" and path == "/api/logic/gui/open":

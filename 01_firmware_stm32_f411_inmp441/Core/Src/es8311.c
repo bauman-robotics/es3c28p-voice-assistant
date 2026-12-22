@@ -239,9 +239,12 @@ int ES8311_Init(void)
     err |= wr(0x1B, 0x0A);
     err |= wr(0x1C, 0x6A);
 #if defined(BOARD_ES8311_ADC_MIC)
-    /* MIC1P/MIC1N, PGA 12 дБ; 0x44=0x08 — ADC data на DO. */
-    err |= wr(0x14, 0x14);
+    /* MIC1P/MIC1N, PGA 12 дБ; 0x44=0x08 — ADC data на DO.
+     * ADC_SCALE=0 (0x16=0x20): 24 дБ цифрового усиления ADC
+     * вместе с software gain x32 перегружали тракт (клиппинг ~25%). */
+    err |= wr(0x14, 0x10);          /* PGA 0 дБ: вместе с gain 0/ADC scale 0 */
     err |= wr(0x44, 0x08);
+    err |= wr(0x16, 0x20);
 #else
     err |= wr(0x14, 0x14);
     err |= wr(0x44, 0x58);

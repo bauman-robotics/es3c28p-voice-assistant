@@ -26,6 +26,9 @@
 - [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
   простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
   без активного вывода.
+- [24_es8311_adc_clipping.md](24_es8311_adc_clipping.md) — ASR «помехи»:
+  клиппинг 24.6% из-за ADC_SCALE+PGA+gain; снижены до 0 dB/0/gain0;
+  тест без клиппинга, нужна свежая ASR-запись.
 - [23_es8311_adc_test_result.md](23_es8311_adc_test_result.md) — ES8311
   ADC на DO в 32-bit DMA: цифра идёт, аналоговый микрофон даёт шум;
   INMP441 оставлен рабочим.

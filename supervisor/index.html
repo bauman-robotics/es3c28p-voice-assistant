@@ -176,7 +176,7 @@ async function loadBoards() {
     for (const p of (b.ports || [])) {
       const tr = document.createElement('tr');
       const title = p.board === 'esp32' ? 'ESP32S3' :
-                    p.board === 'stm32' ? (p.legacy ? 'STM32 (legacy)' : 'STM32F411') :
+                    p.board === 'stm32' ? 'STM32F411' :
                     'неизвестно';
       const cls = p.board === 'unknown' ? '' : 'ok';
       const ident = (p.id || '—') + (p.usb_serial ? ' · ' + p.usb_serial : '');
@@ -204,7 +204,7 @@ async function loadBoardInfo(device) {
       cell.innerHTML = '<b>' + (i.name || i.board || '?') + '</b> · ' + (i.hw || '?') +
         '<br><span class="muted">fw ' + (i.fw || '?') + ' · uid ' + (i.uid || '?') + '</span>';
     } else {
-      cell.innerHTML = '<b>STM32F411 (старая прошивка)</b><br><span class="muted">' +
+      cell.innerHTML = '<b>нет ответа CMD:info</b><br><span class="muted">' +
         (r.detail || 'нет ответа') + '</span>';
     }
   } catch (e) {

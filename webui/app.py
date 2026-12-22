@@ -399,6 +399,15 @@ async def api_state() -> dict:
         cur = await pick_port()
     except HTTPException:
         cur = None
+    port_serial = ""
+    try:
+        b = await sup("GET", "/api/boards", timeout=10)
+        for p in b.get("ports", []):
+            if p.get("device") == cur:
+                port_serial = str(p.get("usb_serial") or p.get("id") or "")
+                break
+    except Exception:
+        pass
     return {
         "ok": True,
         "supervisor": True,
@@ -408,6 +417,7 @@ async def api_state() -> dict:
         "port": cur,
         "port_manual": _port_override,
         "port_disabled": _port_disabled,
+        "port_serial": port_serial,
         "cdc": any(p.startswith("/dev/ttyACM") for p in ports),
         "config": read_config(),
         "editable": {k: {"label": v[0], "kind": v[1], "options": v[2]}
@@ -425,7 +435,7 @@ async def index() -> HTMLResponse:
     html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
     if BOARD == "stm32":
         html = html.replace("<title>Плата ESP32-S3 · ES3C28P · LVGL</title>",
-                            "<title>Плата STM32F411 · LVGL</title>")
+                            "<title>Плата STM32F411 · LVGL 9</title>")
         html = html.replace(
             "<h1>Плата <span>ESP32-S3</span> · ES3C28P · LVGL 9</h1>",
             "<h1>Плата STM32F411 · LVGL 9</h1>")

@@ -819,7 +819,7 @@ def identify_boards() -> dict:
             # остаётся без порта). Для ESP32/STM32 этого достаточно.
             byb = _byid_board(p)
             if byb != "unknown":
-                out.append({**p, "board": byb, "legacy": (byb == "stm32"),
+                out.append({**p, "board": byb, "legacy": False,
                             "id": f"by-id:{byb}",
                             "usb_serial": _byid_serial(p),
                             "error": ""})

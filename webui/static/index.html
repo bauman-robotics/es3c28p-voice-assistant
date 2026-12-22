@@ -1094,16 +1094,19 @@ async function readBoardInfo() {
       pill('p-boardinfo', 'плата: ' + bname + ' · ' + (i.hw || '?') +
            ' · fw ' + (i.fw || '?'), 'ok');
       if (el) el.title = 'UID ' + (i.uid || '?');
-      document.title = bname + ' — окно платы';
+      document.title = String(document.querySelector('h1')?.textContent || '').includes('STM32F411')
+        ? 'Плата STM32F411 · LVGL 9'
+        : bname + ' — окно платы';
       const isEs = String(i.hw || '').toUpperCase().includes('ES8311');
       const esBtn = $('tabbtn-es');
       if (esBtn) esBtn.style.display = isEs ? '' : 'none';
       if (isEs) setTimeout(esRefresh, 0);
     } else {
-      pill('p-boardinfo', 'плата: STM32F411 (старая прошивка)' +
+      pill('p-boardinfo', 'плата: нет ответа CMD:info' +
            (boardInfoPort ? ' · ' + boardInfoPort : '') +
+           (CUR_PORT_SERIAL ? ' · USB ' + CUR_PORT_SERIAL : '') +
            (r.detail ? ' (' + r.detail + ')' : ''), 'warn');
-      if (boardInfoPort) document.title = 'STM32F411 old — ' + boardInfoPort;
+      document.title = 'Плата STM32F411 · LVGL 9';
     }
   } catch (e) {
     pill('p-boardinfo', 'плата: ошибка чтения версии', 'err');
@@ -1115,9 +1118,11 @@ async function refreshPorts() {
   await checkLink();
 }
 
+let CUR_PORT_SERIAL = '';
 async function loadState() {
   const s = await api('/api/state', null, 'GET');
   if (!s.ok) { pill('p-sup', 'супервизор: нет', 'err'); return; }
+  CUR_PORT_SERIAL = s.port_serial || '';
   pill('p-sup', 'супервизор: работает', 'ok');
   syncPorts(s.ports || [], s.port, s.port_manual);
   if (s.port && s.port !== boardInfoPort) {

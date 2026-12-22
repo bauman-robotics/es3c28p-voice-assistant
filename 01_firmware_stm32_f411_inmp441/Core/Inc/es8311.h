@@ -14,6 +14,7 @@ int ES8311_IsReady(void);
 /* Доступ к регистрам для протокола/GUI (I2C 0x18). */
 int ES8311_WriteReg(uint8_t reg, uint8_t val);
 int ES8311_ReadReg(uint8_t reg, uint8_t *val);
+int ES8311_SetWordLength(int bits);
 int ES8311_SetPGA(int pga);       /* 0..10 -> 0..30 дБ, 3 дБ/шаг */
 int ES8311_SetAdcScale(int scale);/* 0..7 -> 0..42 дБ, 6 дБ/шаг */
 void ES8311_ReportRegs(void);     /* строка ES8311:{"ready":...} */

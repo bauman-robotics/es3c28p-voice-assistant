@@ -95,6 +95,13 @@ static int pga_to_db(int pga)
     return pga * 3;
 }
 
+int ES8311_SetWordLength(int bits)
+{
+    if (!s_ready) return -1;
+    uint8_t wl = (bits == 32) ? 0x10U : 0x0CU;
+    return wr(0x09, wl) | wr(0x0A, wl);
+}
+
 int ES8311_SetPGA(int pga)
 {
     uint8_t r;

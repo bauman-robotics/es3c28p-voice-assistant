@@ -29,10 +29,14 @@ static uint32_t mic_tx[512];             /* 32-битный TX для DAC ES8311
 #else
 static uint16_t mic_tx[512];             /* «тишина» для TX-половины           */
 #endif
+static int mic_bits32;      /* 1 = 32-bit слот, 0 = 16-bit (combined switch) */
 #if defined(BOARD_ES8311_32B)
 static inline void mic_tx_put(unsigned i, int16_t v)
 {
-    mic_tx[i] = ((uint32_t)(int32_t)v) << 16;
+    if (mic_bits32)
+        ((uint32_t *)mic_tx)[i] = ((uint32_t)(int32_t)v) << 16;
+    else
+        ((uint16_t *)mic_tx)[i] = (uint16_t)v;
 }
 #else
 static inline void mic_tx_put(unsigned i, int16_t v)
@@ -282,10 +286,11 @@ void MIC_Init(void)
     hi2s3.Init.Mode = I2S_MODE_MASTER_RX;   /* микрофон: мастер-приём */
 #else
     hi2s3.Init.Mode = I2S_MODE_MASTER_TX;   /* полный дуплекс через ext */
+    mic_bits32 = 1;
 #endif
     hi2s3.Init.Standard = I2S_STANDARD_PHILLIPS;
 #if defined(BOARD_ES8311_32B)
-    hi2s3.Init.DataFormat = I2S_DATAFORMAT_32B;  /* INMP441 24-bit + ES8311 32-bit DAC */
+    hi2s3.Init.DataFormat = mic_bits32 ? I2S_DATAFORMAT_32B : I2S_DATAFORMAT_16B;
 #elif defined(BOARD_VARIANT_ES8311)
     /* ES8311 в этом варианте настроен на 16-битный слот. */
     hi2s3.Init.DataFormat = I2S_DATAFORMAT_16B;
@@ -341,7 +346,7 @@ void MIC_Init(void)
      *   32-битный слот (кадр 64 бита): BCLK надо 1.024 МГц → DIV=7 (≈1.07 МГц)
      * INMP441 отдаёт данные в 32-битном слоте, поэтому по умолчанию ставим его. */
 #if defined(BOARD_ES8311_32B)
-    SPI3->I2SPR = 7U;      /* 32-битный слот: BCLK ≈ 1.07 МГц, WS ≈ 16.7 кГц */
+    SPI3->I2SPR = mic_bits32 ? 7U : 14U;
 #elif defined(BOARD_VARIANT_ES8311)
     /* 16-кГц 16-битный слот; при измеренной частоте ядра ~15 МГц DIV=14. */
     SPI3->I2SPR = 14U;
@@ -755,6 +760,50 @@ static void mic_led(int on)
     HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, on ? GPIO_PIN_RESET : GPIO_PIN_SET);
 }
 static int mic_dma_running;   /* приём по DMA реально запущен */
+static int mic_audio_mode;    /* 1 = 16-bit вывод, 0 = 32-bit INMP-приём */
+
+/* Переключение 32-bit (INMP + ES8311) <-> 16-bit (только ES8311 DAC).
+ * Режимы чередуются, одновременно не нужны; переинициализируем I2S и
+ * SDP-регистры ES8311 на границе режима. */
+static void mic_i2s_set_bits(int bits32)
+{
+#if defined(BOARD_ES8311_32B)
+    if (!mic_ready) return;
+    if (mic_bits32 == bits32) {
+        ES8311_SetWordLength(bits32 ? 32 : 16);
+        return;                 /* формат уже нужный — I2S/ext не трогаем */
+    }
+    if (mic_dma_running) {
+        HAL_I2S_DMAStop(&hi2s3);
+        mic_dma_running = 0;
+    }
+    __HAL_I2SEXT_DISABLE(&hi2s3);
+    __HAL_I2S_DISABLE(&hi2s3);
+    mic_bits32 = bits32;
+    /* DMA TX: для 16-bit нужен HALFWORD, для 32-bit WORD. Без этого
+     * 16-битный I2S получает упакованные 32-битные слова и звучит как 2 кГц. */
+    hdma_i2s_tx.Init.PeriphDataAlignment = bits32 ? DMA_PDATAALIGN_WORD
+                                                  : DMA_PDATAALIGN_HALFWORD;
+    hdma_i2s_tx.Init.MemDataAlignment    = bits32 ? DMA_MDATAALIGN_WORD
+                                                  : DMA_MDATAALIGN_HALFWORD;
+    if (HAL_DMA_Init(&hdma_i2s_tx) != HAL_OK) {
+        chat_send("[MIC] не удалось перенастроить DMA TX");
+        return;
+    }
+    hdma_i2s_tx.Parent = &hi2s3;
+    hi2s3.Init.DataFormat = bits32 ? I2S_DATAFORMAT_32B : I2S_DATAFORMAT_16B;
+    hi2s3.Init.FullDuplexMode = I2S_FULLDUPLEXMODE_ENABLE;
+    if (HAL_I2S_Init(&hi2s3) != HAL_OK) {
+        chat_send("[MIC] не удалось переключить формат I2S");
+        return;
+    }
+    SPI3->I2SPR = bits32 ? 7U : 14U;
+    ES8311_SetWordLength(bits32 ? 32 : 16);
+    mic_phase = 0;
+#else
+    (void)bits32;
+#endif
+}
 
 void MIC_ClockOnly(int on)
 {
@@ -861,10 +910,13 @@ void MIC_ClockOnly(int on)
         HAL_StatusTypeDef st = HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)mic_tx,
                                     (uint16_t)(sizeof(mic_tx) / sizeof(mic_tx[0])));
         if (st == HAL_OK) {
-            __HAL_I2SEXT_ENABLE(&hi2s3);
+            if (!mic_audio_mode) __HAL_I2SEXT_ENABLE(&hi2s3);
+            else __HAL_I2SEXT_DISABLE(&hi2s3);
             mic_dma_running = 1;
             mic_led(1);
-            chat_send("[MIC] ES8311 I2S идёт: BCLK≈1.0 МГц, WS≈16 кГц. Стоп: CMD:micstop");
+            chat_send(mic_audio_mode ?
+                      "[MIC] 16-bit ES8311 DAC запущен" :
+                      "[MIC] 32-bit ES8311+INMP441: TX DMA, RX polling");
         } else {
             chat_send("[MIC] ES8311 I2S DMA не запустился");
         }
@@ -901,7 +953,17 @@ void MIC_ClockOnly(int on)
     }
 }
 
-void MIC_Run(int on) { mic_run = on ? 1 : 0; MIC_ClockOnly(on); }
+void MIC_Run(int on)
+{
+#if defined(BOARD_ES8311_32B)
+    if (on) {
+        mic_audio_mode = 0;
+        mic_i2s_set_bits(1);
+    }
+#endif
+    mic_run = on ? 1 : 0;
+    MIC_ClockOnly(on);
+}
 int  MIC_RunActive(void) { return mic_run && mic_ready; }
 
 void MIC_AudioBegin(int rate, int channels, int bits)
@@ -912,14 +974,16 @@ void MIC_AudioBegin(int rate, int channels, int bits)
         chat_send("[AUDIO] поддерживается только 16000/16740/1/16");
         return;
     }
+    mic_audio_mode = 1;
+#if defined(BOARD_ES8311_32B)
+    mic_i2s_set_bits(0);       /* вывод всегда 16-bit */
+#endif
     mic_tone_on = 0;
     audio_head = audio_tail = 0;
     audio_ending = 0;
     audio_play_active = 1;
-    if (!mic_run) {
-        MIC_Run(1);
-        audio_owned_clock = 1;
-    } else if (!mic_dma_running) {
+    if (!mic_run) mic_run = 1;
+    if (!mic_dma_running) {
         MIC_ClockOnly(1);
         audio_owned_clock = 1;
     } else {
@@ -1044,11 +1108,14 @@ void MIC_ToneOn(int freq, int vol_pct)
     audio_play_active = 0;
     audio_ending = 0;
     audio_head = audio_tail = 0;
-    if (!mic_run) {
-        MIC_Run(1);
+    mic_audio_mode = 1;
+#if defined(BOARD_ES8311_32B)
+    mic_i2s_set_bits(0);           /* тон — 16-bit DAC */
+#endif
+    if (!mic_run) mic_run = 1;
+    if (!mic_dma_running) {
+        MIC_ClockOnly(1);
         mic_tone_owned = 1;
-    } else if (!mic_dma_running) {
-        MIC_ClockOnly(1);             /* такт уже должен идти, но проверим */
     } else {
         mic_tone_owned = 0;
     }
@@ -1217,6 +1284,7 @@ void MIC_RunStep(void)
 #endif
 
 #if defined(BOARD_VARIANT_ES8311) && !defined(BOARD_EXT_DMA_RX)
+    if (mic_audio_mode) return;    /* режим динамика: микрофон не трогаем */
     /* I2S3ext читаем опросом всегда, пока включён такт: даже когда поток
      * на хост выключен, кольцо нужно экрану визуализации. */
     if (!mic_run || !mic_ready) { mic_half_ready = 0; return; }

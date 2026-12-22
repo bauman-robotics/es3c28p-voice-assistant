@@ -89,6 +89,8 @@ void MIC_AudioBegin(int rate, int channels, int bits);
 void MIC_AudioData(const uint8_t *pcm, uint32_t len);
 void MIC_AudioEnd(void);
 void MIC_AudioStop(void);
+void MIC_AudioSetVol(int vol_pct);
+int  MIC_AudioGetVol(void);
 
 /* Прямая проверка лампы на плате (CMD:led 0|1). */
 void MIC_LedTest(int on);

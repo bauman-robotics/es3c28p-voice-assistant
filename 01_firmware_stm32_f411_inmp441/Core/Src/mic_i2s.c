@@ -704,6 +704,7 @@ static volatile int mic_run;
 static int mic_tone_on;
 static int mic_tone_freq = 1000;
 static int mic_tone_vol = 2;       /* 0..100 %, амплитуда синуса */
+static int mic_audio_vol = 70;     /* 0..100 %, общая громкость вывода (CMD:audiovol) */
 static int mic_tone_owned;         /* тон сам запустил такт */
 
 /* Потоковое TTS/аудио в DAC. DMA циркулирует по mic_tx[512]; колбэки
@@ -732,8 +733,11 @@ static void audio_tx_fill(unsigned half)
             v = audio_ring[audio_tail];
             audio_tail = (uint16_t)((audio_tail + 1U) % AUDIO_RING_SAMPLES);
         }
-        mic_tx_put(base + 2U * i,      (int16_t)v);
-        mic_tx_put(base + 2U * i + 1U, (int16_t)v);
+        int32_t s = ((int32_t)(int16_t)v * mic_audio_vol) / 100;
+        if (s > 32767) s = 32767;
+        if (s < -32768) s = -32768;
+        mic_tx_put(base + 2U * i,      (int16_t)s);
+        mic_tx_put(base + 2U * i + 1U, (int16_t)s);
     }
     if (audio_ending && audio_head == audio_tail) {
         audio_play_active = 0;
@@ -1064,6 +1068,18 @@ void MIC_AudioStop(void)
 #endif
 }
 
+void MIC_AudioSetVol(int vol_pct)
+{
+    if (vol_pct < 0) vol_pct = 0;
+    if (vol_pct > 100) vol_pct = 100;
+    mic_audio_vol = vol_pct;
+}
+
+int MIC_AudioGetVol(void)
+{
+    return mic_audio_vol;
+}
+
 void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s)
 {
 #if defined(BOARD_VARIANT_ES8311)
@@ -1095,7 +1111,7 @@ static float mic_tone_phase;
 static void mic_tone_fill_half(unsigned half)
 {
     if (!mic_tone_on) return;
-    int amp = mic_tone_vol * 327;
+    int amp = (mic_tone_vol * mic_audio_vol * 327) / 10000;
     if (amp < 0) amp = 0;
     if (amp > 32767) amp = 32767;
     /* половина буфера = 128 стереокадров (по два слова на кадр) */
@@ -1699,6 +1715,8 @@ void MIC_LedTest(int on)
 void MIC_SetStream(int on) { (void)on; }
 void MIC_LedTest(int on) { (void)on; }
 int  MIC_StreamActive(void) { return 0; }
+void MIC_AudioSetVol(int vol_pct) { (void)vol_pct; }
+int  MIC_AudioGetVol(void) { return 70; }
 void MIC_SetComb(int on) { (void)on; }
 int  MIC_CombActive(void) { return 0; }
 

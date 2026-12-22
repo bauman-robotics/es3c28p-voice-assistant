@@ -236,8 +236,20 @@ static void handle_cmd(const char *cmd)
     }
     if (strcmp(cmd, "audioparams") == 0) {
         char b[80];
-        int n = snprintf(b, sizeof(b), "[AUDIO] rate=%d notch=0 vol=70\r\n",
-                         BOARD_SAMPLE_RATE);
+        int n = snprintf(b, sizeof(b), "[AUDIO] rate=%d notch=0 vol=%d\r\n",
+                         BOARD_SAMPLE_RATE, MIC_AudioGetVol());
+        if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
+        return;
+    }
+    if (strncmp(cmd, "audiovol", 8) == 0) {
+        const char *arg = cmd + 8;
+        while (*arg == ' ') arg++;
+        int vol = atoi(arg);
+        if (vol < 0) vol = 0;
+        if (vol > 100) vol = 100;
+        MIC_AudioSetVol(vol);
+        char b[64];
+        int n = snprintf(b, sizeof(b), "[AUDIO] vol=%d\r\n", MIC_AudioGetVol());
         if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
         return;
     }

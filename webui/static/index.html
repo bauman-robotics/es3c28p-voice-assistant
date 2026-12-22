@@ -578,7 +578,7 @@
                  onchange="spkUploadAudio()">
           <select id="spk-audio-list" style="min-width:220px"></select>
           <button class="ghost" onclick="spkRefreshAudio()">Обновить</button>
-          <button id="spk-audio-play" onclick="spkPlayAudio()">▶ Воспроизвести на ESP32</button>
+          <button id="spk-audio-play" onclick="spkPlayAudio()">▶ Воспроизвести на плате</button>
           <span class="muted" id="spk-audio-state"></span>
         </div>
         <p class="muted" style="margin:4px 0 0">Файл загружается в
@@ -2511,7 +2511,15 @@ function spkSyncPrebuilt(v) {
   if (cb) cb.checked = !!v;
 }
 
+let spkBoardLabel = 'плате';
+
 async function spkLoadSettings() {
+  try {
+    const s = await api('/api/state', null, 'GET');
+    spkBoardLabel = (s && s.board === 'stm32') ? 'STM32' : 'ESP32';
+    const bp = document.getElementById('spk-audio-play');
+    if (bp) bp.textContent = '▶ Воспроизвести на ' + spkBoardLabel;
+  } catch (e) {}
   try {
     const r = await api('/api/audio/settings', null, 'GET');
     if (r.ok) { spkVolume = r.volume ?? 70; spkSetVolUi(spkVolume); }
@@ -2619,7 +2627,7 @@ async function spkPlayAudio() {
     const r = await api('/api/audio/player/play', {name});
     if (st) {
       if (!r.ok) st.textContent = 'ошибка: ' + (r.detail || '?');
-      else st.textContent = 'играет на ESP32: ' + name;
+      else st.textContent = 'играет на ' + spkBoardLabel + ': ' + name;
     }
     plRefresh();
   } catch (e) {

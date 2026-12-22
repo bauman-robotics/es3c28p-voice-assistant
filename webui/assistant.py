@@ -708,26 +708,30 @@ class Assistant:
         self.dropped = 0
         self._ring_clear()
 
-        # Уточняем частоту потока у платы (CMD:info). Старые прошивки без
-        # поля rate остаются на 16740 (INMP441/ESP).
-        try:
-            bi = await self._sup("POST", "/api/board/info",
-                                 {"port": self._port}, timeout=5)
-            info = bi.get("info") or {}
-            hw = str(info.get("hw") or "")
-            br = int(info.get("rate") or 0)
-            is_es8311 = "ES8311" in hw
-            # Старые прошивки STM32 ещё не отдают rate; определяем ES8311 по hw.
-            if br == 0 and is_es8311:
-                br = 16000
-            if br in (16000, 16740, 24000):
-                self.board_rate = br
-            # x64 подобран для INMP441; ES8311 клипует. Ограничиваем x8 и здесь,
-            # чтобы это работало даже на старой прошивке без защиты в МК.
-            if is_es8311 and self.gain > 3:
-                self.gain = 3
-        except Exception:
-            pass
+        # Уточняем частоту потока у платы (CMD:info). После прошивки/сброса
+        # плата иногда отвечает не с первого раза, поэтому несколько попыток.
+        # Старые прошивки без поля rate остаются на 16740 (INMP441/ESP).
+        for attempt in range(3):
+            try:
+                bi = await self._sup("POST", "/api/board/info",
+                                     {"port": self._port}, timeout=5)
+                info = bi.get("info") or {}
+                hw = str(info.get("hw") or "")
+                br = int(info.get("rate") or 0)
+                is_es8311 = "ES8311" in hw
+                if br == 0 and is_es8311:
+                    br = 16000
+                if br in (16000, 16740, 24000):
+                    self.board_rate = br
+                # x64 подобран для INMP441; ES8311 клипует. Ограничиваем x8.
+                if is_es8311 and self.gain > 3:
+                    self.gain = 3
+                if is_es8311 or br:
+                    break
+            except Exception:
+                pass
+            if attempt < 2:
+                await asyncio.sleep(0.7)
         self.loading = True
         self._ready_logged = False
         import time as _t

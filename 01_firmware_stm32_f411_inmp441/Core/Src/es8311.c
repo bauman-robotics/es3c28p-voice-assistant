@@ -149,14 +149,8 @@ int ES8311_Init(void)
     reg &= (uint8_t)~0x60;
     err |= wr(0x31, reg);                  /* unmute DAC */
 
-    /* ЭКСПЕРИМЕНТ 2 (регистры): dynamic HPF с коэффициентами HPFS1/2=5.
-     * Baseline: 0x1B=0x0A, 0x1C=0x6A (dynamic HPF, HPFS2=0x0A).
-     * Эксперимент 1 (0x1C=0x4A, freeze offset) дал почти нулевой сигнал —
-     * аудио пропало; откатили.
-     * Сейчас: 0x1B=0x05 (HPFS1=5), 0x1C=0x65
-     * (EQBYPASS=1, dynamic HPF=1, HPFS2=5). Смотреть низ и DC. */
-    err |= wr(0x1B, 0x05);
-    err |= wr(0x1C, 0x65);
+    /* Базовые регистры (до экспериментов): 0x1B=0x0A, 0x1C=0x6A
+     * (EQBYPASS=1, dynamic HPF=1, HPFS1/HPFS2=0x0A). */
     if (err) goto fail;
 
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);  /* включить NS4150B */

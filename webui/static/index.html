@@ -2735,10 +2735,11 @@ async function spkTone() {
   try {
     const s = await api('/api/state', null, 'GET');
     if (s && s.board === 'stm32') {
-      // У STM32 нет CMD:sine (это команда ESP32). Отправляем PCM-тон
-      // через общий протокол AUDIO_BEGIN/AUDIO_DATA/AUDIO_END.
-      const r = await api('/api/speaker/tone', {freq: 1000, sec: 2.0, amp: 0.35});
-      if (st) st.textContent = r.ok ? 'синус 1 кГц отправлен на плату' : ('ошибка: ' + (r.detail || '?'));
+      // У STM32 нет CMD:sine (это команда ESP32). Используем штатный
+      // внутренний тон платы: он не зависит от темпа USB-потока и не
+      // прерывается при недоборе аудио-кольца.
+      const r = await api('/api/cmd', {text: 'CMD:tone on 1000 10'});
+      if (st) st.textContent = r.ok ? 'синус 1 кГц включён на плате' : ('ошибка: ' + (r.detail || '?'));
     } else {
       const r = await api('/api/cmd', {text: 'CMD:sine 1000 2000'});
       if (st) st.textContent = r.ok ? 'синус 1 кГц генерируется на плате' : ('ошибка: ' + (r.detail || '?'));
@@ -2751,6 +2752,11 @@ async function spkTone() {
 async function spkStop() {
   const st = document.getElementById('spk-status');
   try {
+    let s = null;
+    try { s = await api('/api/state', null, 'GET'); } catch (e) {}
+    if (s && s.board === 'stm32') {
+      await api('/api/cmd', {text: 'CMD:tone off'});
+    }
     const r = await api('/api/speaker/stop', {});
     if (st) st.textContent = r.ok ? 'остановлено' : ('ошибка: ' + (r.detail || '?'));
   } catch (e) {}

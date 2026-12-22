@@ -1,0 +1,21 @@
+{
+  "meta": {
+    "filename": "blackpill_f411_ili9341.kicad_pro",
+    "version": 3
+  },
+  "libraries": {
+    "pinned_footprint_libs": [],
+    "pinned_symbol_libs": []
+  },
+  "schematic": {
+    "legacy_lib_dir": "",
+    "legacy_lib_list": []
+  },
+  "sheets": [
+    [
+      "308c7123-e903-486f-8f7a-63b604182331",
+      ""
+    ]
+  ],
+  "text_variables": {}
+}

@@ -79,3 +79,6 @@ stm32_webui/run/
 stm32_webui/__pycache__/
 
 data/photos/uploads/
+
+# временное окружение KiCad/схем
+.tmp/

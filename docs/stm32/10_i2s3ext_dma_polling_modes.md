@@ -27,16 +27,16 @@ D8: правый канал = 0, левый канал активен
 
 То есть приём должен брать `L_MSB` (первое 16-битное слово левого слота).
 
-## DMA I2S3ext не работает
+## DMA I2S3ext: ранее был неверный Channel0
 
-Проверены два варианта DMA для RX I2S3ext:
+Ранее Stream2/Stream0 настраивались с Channel0 (SPI3_RX), поэтому
+HT/TC=0; это не доказывало отсутствие DMA у I2S3ext.
 
-| RX DMA | Результат |
-|---|---|
-| DMA1 Stream2 | HT=0, TC=0, samples=0 |
-| DMA1 Stream0 | HT=0, TC=0, samples=0 |
-
-При этом DMA1 Stream2 штатно работает для INMP441 на **I2S3 main PB5** (вариант `inmp441`), а для I2S3ext данные с DR читаются. Похоже, DMA-запрос I2S3ext на этой плате/конфигурации не приходит; DMA для ext использовать нельзя.
+По RM0383 Table 27: `I2S3_EXT_RX` = **DMA1 Stream0 Channel3** или
+**DMA1 Stream2 Channel2**. После установки Stream0+Channel3 DMA
+заработал: samples 16740, gain 5 → rms 531, 300–1000 Гц 74%,
+клиппинг 0%. Подробно: [14_i2s3ext_dma_channel3.md](14_i2s3ext_dma_channel3.md).
+Stream3 в таблице отсутствует; проверять его не нужно.
 
 ## Polling 32-bit работает, но нужен gain 0
 

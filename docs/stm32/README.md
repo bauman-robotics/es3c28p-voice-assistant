@@ -26,6 +26,9 @@
 - [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
   простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
   без активного вывода.
+- [14_i2s3ext_dma_channel3.md](14_i2s3ext_dma_channel3.md) — I2S3ext DMA:
+  правильный I2S3_EXT_RX = Stream0 Channel3 / Stream2 Channel2; Channel0
+  был ошибкой, после исправления DMA-микрофон работает.
 - [13_mic_status_es8311_inmp441.md](13_mic_status_es8311_inmp441.md) —
   текущая стадия по микрофону: ES8311 ADC не используется, INMP441 PB4,
   отдельные прошивки, грабли (DMA ext, фаза/слово, DC/gain, 32-bit DAC,

@@ -176,13 +176,15 @@ void HAL_I2S_MspInit(I2S_HandleTypeDef *hi2s)
     HAL_DMA_Init(&hdma_i2s_tx);
 
 #if defined(BOARD_EXT_DMA_RX)
-    /* I2S3ext RX: пробуем DMA1 Stream0 (у SPI3_RX есть оба варианта;
-     * на Stream2 ext-запросы не приходили — HT/TC стояли в нуле). */
+    /* RM0383 Table 27: I2S3_EXT_RX = DMA1 Stream0 Channel3 или
+     * Stream2 Channel2. Раньше здесь был Channel0 (SPI3_RX), поэтому
+     * ext-DMA никогда не стартовал: HT/TC оставались нулевыми. */
     hdma_i2s_rx.Instance = DMA1_Stream0;
+    hdma_i2s_rx.Init.Channel = DMA_CHANNEL_3;
 #else
     hdma_i2s_rx.Instance = DMA1_Stream2;
-#endif
     hdma_i2s_rx.Init.Channel = DMA_CHANNEL_0;
+#endif
     hdma_i2s_rx.Init.Direction = DMA_PERIPH_TO_MEMORY;
     hdma_i2s_rx.Init.PeriphInc = DMA_PINC_DISABLE;
     hdma_i2s_rx.Init.MemInc = DMA_MINC_ENABLE;

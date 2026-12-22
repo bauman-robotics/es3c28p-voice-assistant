@@ -26,14 +26,16 @@
 | `es8311` (16-bit) | динамик, тон, TTS | нет микрофона |
 | `es8311_inmp441` (32-bit polling) | INMP441 при старте, gain 0 | 32-bit ES8311 DAC звучит неверно; runtime-переключение WIP |
 | `inmp441` / старая плата | чистый микрофон на PB5 | не комбинированная плата; используется как baseline |
-| `es8311_inmp441_dma` | — | DMA1 Stream0/2 для I2S3ext: HT/TC=0, samples=0 |
+| `es8311_inmp441_dma` | INMP441 DMA (Stream0 Channel3) | 32-bit ES8311 DAC не годится для динамика |
 | `es8311_inmp441_irq` | — | IRQ-кольцо даёт шум/DC; оставлено |
 
 ## Грабли
 
-1. **I2S3ext DMA не работает.** DMA1 Stream2 и Stream0 для RX I2S3ext не
-   дают HT/TC и данных; при этом SPI3 main DMA работает. Для ext остаётся
-   polling DR.
+1. **I2S3ext DMA: был неверный Channel.** В первых тестах Stream2/Stream0
+   использовали Channel0 (SPI3_RX), поэтому HT/TC=0. По RM0383 Table 27
+   для I2S3_EXT_RX нужны **Stream0 Channel3** или **Stream2 Channel2**;
+   Stream0+Channel3 проверен — DMA-микрофон работает. Stream3 для
+   I2S3_EXT_RX отсутствует.
 2. **Формат 32-bit слота INMP441.** Кадр = 64 BCLK; слова:
    `[L_MSB][L_LSB][R_MSB=0][R_LSB=0]`. Звук в **L_MSB** (старшие 16 бит
    первого слова). Ранние попытки брали не ту половину/фазу и получали
@@ -61,6 +63,8 @@
 
 1. Починить `mic_poll_left()` после runtime-переключения: брать
    L_MSB (старшие 16 бит), а не L_LSB; проверить на D8/ESP-приветствии.
+   Как запасной/рабочий путь для mic теперь есть DMA Stream0 Channel3
+   (`es8311_inmp441_dma`, см. [14](14_i2s3ext_dma_channel3.md)).
 2. Сделать combined-прошивку стабильной в двух режимах:
    - по умолчанию/при простое — 16-bit audio, усилитель выключен;
    - по `micrun` — 32-bit INMP polling, усилитель выключен;

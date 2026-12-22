@@ -1698,3 +1698,12 @@
   DMA TX WORD/HALFWORD при смене формата; NS4150B в простое давал треск
   65.4 Гц; mic polling после runtime-переключения пока шумит.
 - Документ: `docs/stm32/13_mic_status_es8311_inmp441.md`.
+
+
+### 2026-12-22 — I2S3ext DMA: Channel3
+- Причина прежних HT/TC=0: Stream0/Stream2 настраивались Channel0
+  (SPI3_RX). По RM0383 Table 27 I2S3_EXT_RX = Stream0 Channel3 или
+  Stream2 Channel2; Stream3 не используется.
+- Проверено Stream0+Channel3: samples 16740; ESP hello, INMP441, gain5:
+  rms 531, 300–1000 Гц 74%, клиппинг 0%. Документ:
+  `docs/stm32/14_i2s3ext_dma_channel3.md`.

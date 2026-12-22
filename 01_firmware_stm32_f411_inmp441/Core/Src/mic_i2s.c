@@ -521,15 +521,7 @@ static int16_t mic_apply_gain(int16_t v)
 void MIC_SetGainShift(int g)
 {
     if (g < -4) g = -4;
-#if defined(BOARD_VARIANT_ES8311)
-    /* x64 от host-настроек (для INMP441) перегружает ES8311: ограничиваем x8. */
-    if (g > MIC_GAIN_SHIFT_MAX) {
-        chat_send("[MIC] ES8311: усиление ограничено x8 (x64 клипует)");
-        g = MIC_GAIN_SHIFT_MAX;
-    }
-#else
     if (g > MIC_GAIN_SHIFT_MAX) g = MIC_GAIN_SHIFT_MAX;
-#endif
     mic_gain_shift = g;
     char b[96];
     int k;

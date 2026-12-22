@@ -188,6 +188,7 @@
   <button class="tab" data-tab="img">Картинка</button>
   <button class="tab" data-tab="cfg">Конфиг</button>
   <button class="tab" data-tab="mic">Звук</button>
+  <button class="tab" data-tab="es" id="tabbtn-es" style="display:none">ES8311</button>
   <button class="tab" data-tab="spk">Спикер</button>
   <button class="tab" data-tab="asr">Ассистент</button>
   <button class="tab" data-tab="chat">Чат</button>
@@ -446,6 +447,73 @@
         <div id="mic-files" style="margin-top:10px"></div>
         <p class="muted">Частота дискретизации записей — 16 740 Гц (измеренная,
            не 16 000: делитель I2S подбирался замером).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ES8311: регистры и усиление -->
+  <section id="tab-es" class="hidden">
+    <div class="grid">
+      <div class="card">
+        <h2>ES8311: PGA и цифровое усиление</h2>
+        <p class="muted">Отдельная область для варианта STM32 с ES8311/NS4150B.
+          PGA — аналоговый вход (0…30 дБ), ADC_SCALE — шкала АЦП (0…42 дБ),
+          цифровое усиление — программный сдвиг host/STM32 (x1…x64).</p>
+        <div class="row">
+          <label>PGA
+            <select id="es-pga"></select>
+          </label>
+          <button onclick="esApplyPga()">Записать PGA</button>
+        </div>
+        <div class="row">
+          <label>ADC_SCALE
+            <select id="es-adc"></select>
+          </label>
+          <button onclick="esApplyAdc()">Записать ADC</button>
+        </div>
+        <div class="row">
+          <label>Цифровое усиление
+            <select id="es-gain">
+              <option value="0">x1</option>
+              <option value="1">x2</option>
+              <option value="2">x4</option>
+              <option value="3" selected>x8</option>
+              <option value="4">x16</option>
+              <option value="5">x32</option>
+              <option value="6">x64</option>
+            </select>
+          </label>
+          <button onclick="esApplyGain()">Записать усиление</button>
+        </div>
+        <div class="row"><span class="muted" id="es-status">…</span></div>
+        <p class="muted">x16/x32/x64 могут перегрузить ES8311; следи за клиппингом.
+          PGA снижен до 12 дБ в текущем варианте 3.</p>
+      </div>
+
+      <div class="card">
+        <h2>Регистры ES8311</h2>
+        <p class="muted">Регистры, влияющие на звук:
+          <code>0x14</code> — PGA/LINSEL,
+          <code>0x16</code> — ADC_SCALE/ADC_SYNC,
+          <code>0x17</code> — ADC_VOLUME,
+          <code>0x18</code> — ALC/automute,
+          <code>0x1A</code> — automute,
+          <code>0x1B</code> — ADC_HPFS1,
+          <code>0x1C</code> — EQBYPASS/ADC_HPF/ADC_HPFS2.</p>
+        <div class="row">
+          <label>Адрес <input id="es-reg-addr" type="text" value="0x1C" style="width:74px"></label>
+          <label>Значение <input id="es-reg-val" type="text" value="0x6A" style="width:74px"></label>
+          <button onclick="esWriteReg()">Записать</button>
+          <button class="ghost" onclick="esReadReg()">Прочитать</button>
+        </div>
+        <div class="row">
+          <button class="ghost" onclick="esPreset('baseline')">Baseline: PGA30, HPF 0x6A</button>
+          <button class="ghost" onclick="esPreset('v1')">Вариант 1: 0x1C=0x4A</button>
+          <button class="ghost" onclick="esPreset('v2')">Вариант 2: HPF 0x65/0x05</button>
+          <button class="ghost" onclick="esPreset('v3')">Вариант 3: PGA12, HPF 0x6A</button>
+        </div>
+        <pre id="es-regs-state" style="white-space:pre-wrap;font-size:12px;background:#f7f7f7;padding:8px;border:1px solid #ddd;min-height:80px"></pre>
+        <div class="row"><button class="ghost" onclick="esRefresh()">Прочитать регистры</button></div>
       </div>
     </div>
   </section>
@@ -825,6 +893,7 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   });
   if (t.dataset.tab === 'img') loadImages();
   if (t.dataset.tab === 'mic') { micRefresh(); audioRefresh(); }
+  if (t.dataset.tab === 'es') esRefresh();
   if (t.dataset.tab === 'spk') { spkLoadPhrases(); spkLoadSettings(); spkRefreshAudio(); plRefresh(); }
   if (t.dataset.tab === 'chat') chatRefresh();
   if (t.dataset.tab === 'cam') loadState();
@@ -857,6 +926,117 @@ window.addEventListener('hashchange', () => {
   if (btn) btn.click();
 });
 
+/* ---------- ES8311: PGA/ADC/регистры ---------- */
+let esLoaded = false;
+function esSetStatus(text) {
+  const el = $('es-status');
+  if (el) el.textContent = text;
+}
+function esFillPga(sel, cur) {
+  if (!sel) return;
+  if (!sel.options.length) {
+    for (let i = 0; i <= 10; i++) {
+      const o = document.createElement('option'); o.value = String(i);
+      o.textContent = i + ' → ' + (i * 3) + ' дБ'; sel.appendChild(o);
+    }
+  }
+  if (cur !== undefined) sel.value = String(cur);
+}
+function esFillAdc(sel, cur) {
+  if (!sel) return;
+  if (!sel.options.length) {
+    for (let i = 0; i <= 7; i++) {
+      const o = document.createElement('option'); o.value = String(i);
+      o.textContent = i + ' → ' + (i * 6) + ' дБ'; sel.appendChild(o);
+    }
+  }
+  if (cur !== undefined) sel.value = String(cur);
+}
+async function esRefresh() {
+  try {
+    const r = await api('/api/es/regs', null, 'GET');
+    if (!r.ok) { esSetStatus('ES8311: ' + (r.detail || 'нет ответа')); return; }
+    esLoaded = true;
+    esFillPga($('es-pga'), r.pga); esFillAdc($('es-adc'), r.adc);
+    if ($('es-gain') && r.digital_gain !== undefined) {
+      $('es-gain').value = String(r.digital_gain);
+      const ag = $('asr-gain'); if (ag) ag.value = String(r.digital_gain);
+    }
+    const st = $('es-regs-state');
+    if (st) st.textContent =
+      'ready=' + r.ready + '\n' +
+      'PGA=' + r.pga + ' (' + r.pga_db + ' дБ)\n' +
+      'ADC_SCALE=' + r.adc + ' (' + r.adc_db + ' дБ)\n' +
+      '0x14=' + r.r14 + '  0x16=' + r.r16 + '\n' +
+      '0x1B=' + r.r1b + '  0x1C=' + r.r1c + '\n' +
+      'digital_gain=x' + (1 << r.digital_gain);
+    esSetStatus('ES8311: registers read');
+  } catch (e) { esSetStatus('ES8311: ошибка связи'); }
+}
+async function esApplyPga() {
+  const pga = Number($('es-pga').value);
+  const r = await api('/api/es/pga', {pga});
+  esSetStatus(r.ok ? ('PGA=' + pga + ' установлен') : ('ошибка: ' + (r.detail || '?')));
+  if (r.ok) esRefresh();
+}
+async function esApplyAdc() {
+  const adc = Number($('es-adc').value);
+  const r = await api('/api/es/adc', {adc});
+  esSetStatus(r.ok ? ('ADC_SCALE=' + adc + ' установлен') : ('ошибка: ' + (r.detail || '?')));
+  if (r.ok) esRefresh();
+}
+async function esApplyGain() {
+  const g = Number($('es-gain').value);
+  const r = await api('/api/es/gain', {gain: g});
+  esSetStatus(r.ok ? ('цифровое усиление x' + (1 << g) + (r.applied ? ' применено' : ' сохранено'))
+                   : ('ошибка: ' + (r.detail || '?')));
+  const ag = $('asr-gain'); if (ag && r.ok) ag.value = String(g);
+  if (r.ok) esRefresh();
+}
+function esParseInt(v) {
+  const n = parseInt(String(v || '').trim(), 0);
+  return Number.isFinite(n) ? n : NaN;
+}
+async function esWriteReg() {
+  const reg = esParseInt($('es-reg-addr').value);
+  const val = esParseInt($('es-reg-val').value);
+  if (!Number.isInteger(reg) || !Number.isInteger(val)) {
+    esSetStatus('нужен адрес и значение (0x.. или число)'); return;
+  }
+  const r = await api('/api/es/reg', {reg, value: val});
+  esSetStatus(r.ok ? ('0x' + reg.toString(16).toUpperCase().padStart(2,'0') +
+                      '=0x' + val.toString(16).toUpperCase().padStart(2,'0') + ' записан')
+                   : ('ошибка: ' + (r.detail || '?')));
+  if (r.ok) esRefresh();
+}
+async function esReadReg() {
+  const reg = esParseInt($('es-reg-addr').value);
+  if (!Number.isInteger(reg)) { esSetStatus('нужен адрес'); return; }
+  try {
+    const r = await api('/api/es/reg?reg=' + reg, null, 'GET');
+    if (!r.ok) { esSetStatus('ошибка: ' + (r.detail || '?')); return; }
+    $('es-reg-val').value = '0x' + r.value.toString(16).toUpperCase().padStart(2, '0');
+    esSetStatus('0x' + r.reg.toString(16).toUpperCase().padStart(2, '0') +
+                ' = 0x' + r.value.toString(16).toUpperCase().padStart(2, '0'));
+  } catch (e) { esSetStatus('ошибка связи'); }
+}
+async function esPreset(name) {
+  const presets = {
+    baseline: {pga: 10, adc: 4, r1b: 0x0A, r1c: 0x6A},
+    v1:       {pga: 10, adc: 4, r1b: 0x0A, r1c: 0x4A},
+    v2:       {pga: 10, adc: 4, r1b: 0x05, r1c: 0x65},
+    v3:       {pga: 4,  adc: 4, r1b: 0x0A, r1c: 0x6A},
+  };
+  const p = presets[name]; if (!p) return;
+  esSetStatus('применяю пресет ' + name + '…');
+  await api('/api/es/pga', {pga: p.pga});
+  await api('/api/es/adc', {adc: p.adc});
+  await api('/api/es/reg', {reg: 0x1B, value: p.r1b});
+  await api('/api/es/reg', {reg: 0x1C, value: p.r1c});
+  esSetStatus('пресет ' + name + ' применён');
+  esRefresh();
+}
+
 /* ---------- состояние ---------- */
 async function api(path, body, method = 'POST') {
   const r = await fetch(path, method === 'GET' ? {cache: 'no-store'} :
@@ -881,6 +1061,10 @@ async function readBoardInfo() {
       pill('p-boardinfo', 'плата: ' + (i.board || '?') + ' · ' + (i.hw || '?') +
            ' · fw ' + (i.fw || '?'), 'ok');
       if (el) el.title = 'UID ' + (i.uid || '?');
+      const isEs = String(i.hw || '').toUpperCase().includes('ES8311');
+      const esBtn = $('tabbtn-es');
+      if (esBtn) esBtn.style.display = isEs ? '' : 'none';
+      if (isEs) setTimeout(esRefresh, 0);
     } else {
       pill('p-boardinfo', 'плата: версия недоступна' + (r.detail ? ' (' + r.detail + ')' : ''), 'warn');
     }

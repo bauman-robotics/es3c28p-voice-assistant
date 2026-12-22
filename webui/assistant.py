@@ -723,9 +723,6 @@ class Assistant:
                     br = 16000
                 if br in (16000, 16740, 24000):
                     self.board_rate = br
-                # x64 подобран для INMP441; ES8311 клипует. Ограничиваем x8.
-                if is_es8311 and self.gain > 3:
-                    self.gain = 3
                 if is_es8311 or br:
                     break
             except Exception:

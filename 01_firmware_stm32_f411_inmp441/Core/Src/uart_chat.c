@@ -24,6 +24,7 @@
 #endif
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* 512000 бод = ~51200 байт/с, а полная перерисовка экрана занимает ~37 мс.
@@ -159,6 +160,56 @@ static void handle_cmd(const char *cmd)
         int n = snprintf(b, sizeof(b), "[ES8311] ready=%d\r\n",
                          ES8311_IsReady());
         if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
+        return;
+    }
+    if (strcmp(cmd, "esregs") == 0) {
+        ES8311_ReportRegs();
+        return;
+    }
+    if (strncmp(cmd, "espga", 5) == 0) {
+        int pga = atoi(cmd + 5);
+        if (ES8311_SetPGA(pga) != 0) chat_send("[ES8311] PGA: ошибка (0..10)");
+        else ES8311_ReportRegs();
+        return;
+    }
+    if (strncmp(cmd, "esadc", 5) == 0) {
+        int sc = atoi(cmd + 5);
+        if (ES8311_SetAdcScale(sc) != 0) chat_send("[ES8311] ADC: ошибка (0..7)");
+        else ES8311_ReportRegs();
+        return;
+    }
+    if (strncmp(cmd, "esreg", 5) == 0) {
+        char *p = cmd + 5;
+        while (*p == ' ') p++;
+        char *end = NULL;
+        long reg = strtol(p, &end, 0);
+        if (end == p || reg < 0 || reg > 0xFF) {
+            chat_send("[ES8311] esreg: нужен адрес 0..0xFF");
+            return;
+        }
+        while (*end == ' ') end++;
+        if (*end == '\0') {
+            uint8_t v = 0;
+            if (ES8311_ReadReg((uint8_t)reg, &v) == 0) {
+                char b[64];
+                int n = snprintf(b, sizeof(b), "ES8311:REG 0x%02lX=0x%02X\r\n", reg, v);
+                if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
+            } else chat_send("[ES8311] чтение не удалось");
+            return;
+        }
+        char *end2 = NULL;
+        long val = strtol(end, &end2, 0);
+        if (end2 == end || val < 0 || val > 0xFF) {
+            chat_send("[ES8311] esreg: значение 0..0xFF");
+            return;
+        }
+        if (ES8311_WriteReg((uint8_t)reg, (uint8_t)val) != 0)
+            chat_send("[ES8311] запись не удалась");
+        else {
+            char b[64];
+            int n = snprintf(b, sizeof(b), "ES8311:REG 0x%02lX=0x%02X\r\n", reg, val);
+            if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
+        }
         return;
     }
     if (strcmp(cmd, "info") == 0) {

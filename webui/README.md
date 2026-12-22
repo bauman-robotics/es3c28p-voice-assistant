@@ -172,3 +172,15 @@ TORCH_HOME="$PWD/data/models/tts/silero" .venv-silero/bin/python tools/silero_sa
   Во время прошивки UART-опросы временно получают ошибку — это нормально.
 * Порт для команд выбирается автоматически: сначала `/dev/ttyACM*`, затем
   `/dev/ttyUSB*`.
+
+
+## ES8311 (только STM32-вариант)
+
+- `GET /api/es/regs` — прочитать PGA/ADC/регистры ES8311;
+- `GET /api/es/reg?reg=0x1C` — прочитать один регистр;
+- `POST /api/es/pga {pga:0..10}` — PGA 0…30 дБ (3 дБ/шаг);
+- `POST /api/es/adc {adc:0..7}` — ADC_SCALE 0…42 дБ (6 дБ/шаг);
+- `POST /api/es/reg {reg,value}` — записать регистр 0…0xFF;
+- `POST /api/es/gain {gain:0..6}` — цифровое усиление x1…x64 сразу на плату.
+
+GUI: вкладка **ES8311** показывается, если `CMD:info` вернул `hw=...ES8311...`.

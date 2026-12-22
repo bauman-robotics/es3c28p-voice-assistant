@@ -71,6 +71,63 @@ static int rd(uint8_t reg, uint8_t *val)
 
 int ES8311_IsReady(void) { return s_ready; }
 
+int ES8311_WriteReg(uint8_t reg, uint8_t val)
+{
+    if (!s_ready) return -1;
+    return wr(reg, val);
+}
+
+int ES8311_ReadReg(uint8_t reg, uint8_t *val)
+{
+    if (!s_ready || !val) return -1;
+    return rd(reg, val);
+}
+
+static int pga_to_db(int pga)
+{
+    if (pga < 0) pga = 0;
+    if (pga > 10) pga = 10;
+    return pga * 3;
+}
+
+int ES8311_SetPGA(int pga)
+{
+    uint8_t r;
+    if (!s_ready || pga < 0 || pga > 10) return -1;
+    if (rd(0x14, &r) != 0) return -1;
+    r = (uint8_t)((r & 0xF0U) | (uint8_t)pga);  /* сохранить LINSEL/DMIC */
+    return wr(0x14, r);
+}
+
+int ES8311_SetAdcScale(int scale)
+{
+    uint8_t r;
+    if (!s_ready || scale < 0 || scale > 7) return -1;
+    if (rd(0x16, &r) != 0) return -1;
+    r = (uint8_t)((r & 0xF8U) | (uint8_t)scale); /* сохранить ADC_SYNC */
+    return wr(0x16, r);
+}
+
+void ES8311_ReportRegs(void)
+{
+    char b[256];
+    uint8_t r14 = 0, r16 = 0, r1b = 0, r1c = 0;
+    if (!s_ready || rd(0x14, &r14) || rd(0x16, &r16) ||
+        rd(0x1B, &r1b) || rd(0x1C, &r1c)) {
+        chat_send("ES8311:{\"ready\":0}\r\n");
+        return;
+    }
+    int pga = r14 & 0x0F;
+    int adc = r16 & 0x07;
+    int n = snprintf(b, sizeof(b),
+        "ES8311:{\"ready\":1,\"pga\":%d,\"pga_db\":%d,"
+        "\"adc\":%d,\"adc_db\":%d,"
+        "\"r14\":\"0x%02X\",\"r16\":\"0x%02X\","
+        "\"r1b\":\"0x%02X\",\"r1c\":\"0x%02X\"}\r\n",
+        pga, pga_to_db(pga), adc, adc * 6, r14, r16, r1b, r1c);
+    if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
+}
+
 int ES8311_Init(void)
 {
     uint8_t reg = 0;
@@ -170,4 +227,9 @@ fail:
 #else
 int ES8311_IsReady(void) { return 0; }
 int ES8311_Init(void) { return 0; }
+int ES8311_WriteReg(uint8_t reg, uint8_t val) { (void)reg; (void)val; return -1; }
+int ES8311_ReadReg(uint8_t reg, uint8_t *val) { (void)reg; (void)val; return -1; }
+int ES8311_SetPGA(int pga) { (void)pga; return -1; }
+int ES8311_SetAdcScale(int scale) { (void)scale; return -1; }
+void ES8311_ReportRegs(void) { chat_send("ES8311:{\"ready\":0}\r\n"); }
 #endif

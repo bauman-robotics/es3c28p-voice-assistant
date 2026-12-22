@@ -714,6 +714,39 @@ async def mic_send(port: str, text: str, needle: str, timeout: float = 4.0) -> s
     return out
 
 
+async def _es_cmd(port: str, text: str, needle: str = "ES8311:", timeout: float = 4.0) -> str:
+    """Отправить ES-команду и вернуть текст ответа до маркера ES8311:."""
+    return await mic_send(port, text, needle, timeout=timeout)
+
+
+def _es_parse_json(text: str) -> dict | None:
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("ES8311:"):
+            try:
+                return json.loads(line[7:])
+            except Exception:
+                return None
+    return None
+
+
+class EsPgaBody(BaseModel):
+    pga: int
+
+
+class EsAdcBody(BaseModel):
+    adc: int
+
+
+class EsRegBody(BaseModel):
+    reg: int
+    value: int
+
+
+class EsGainBody(BaseModel):
+    gain: int
+
+
 def _parse_mic_line(text: str) -> dict | None:
     """Разобрать строку CMD:mic: пик, dBFS, AC rms, размах."""
     m = re.search(r"пик=(\d+) \((-?[\d.]+) dBFS\) \| AC rms=([\d.]+) \| размах=(\d+)",
@@ -2352,6 +2385,108 @@ class AutoStartBody(BaseModel):
 @app.post("/api/window/auto-start")
 async def api_window_auto_start(body: AutoStartBody | None = None) -> dict:
     return await _auto_start_assistant(greet=bool(body.greet if body else True))
+
+
+# --------------------------------------------------------------------------- #
+# ES8311: PGA, ADC_SCALE, регистры, цифровое усиление
+# --------------------------------------------------------------------------- #
+def _es_require_stm() -> None:
+    if BOARD != "stm32":
+        raise HTTPException(409, "ES8311-команды доступны только для STM32")
+
+
+async def _es_regs_now(port: str) -> dict:
+    text = await _es_cmd(port, "CMD:esregs", timeout=5.0)
+    data = _es_parse_json(text)
+    if not data:
+        raise HTTPException(502, "плата не ответила ES8311:regs (старая прошивка?)")
+    return data
+
+
+@app.get("/api/es/regs")
+async def api_es_regs() -> dict:
+    _es_require_stm()
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта STM32")
+    data = await _es_regs_now(port)
+    a = await _get_assistant()
+    return {"ok": True, **data, "digital_gain": a.gain}
+
+
+@app.post("/api/es/pga")
+async def api_es_pga(body: EsPgaBody) -> dict:
+    _es_require_stm()
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта STM32")
+    if body.pga < 0 or body.pga > 10:
+        raise HTTPException(400, "PGA: 0..10 (0..30 дБ)")
+    text = await _es_cmd(port, f"CMD:espga {body.pga}")
+    if '"ready":1' not in text:
+        raise HTTPException(502, "плата не ответила на ES8311 PGA")
+    return {"ok": True, "pga": body.pga, **( _es_parse_json(text) or {})}
+
+
+@app.post("/api/es/adc")
+async def api_es_adc(body: EsAdcBody) -> dict:
+    _es_require_stm()
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта STM32")
+    if body.adc < 0 or body.adc > 7:
+        raise HTTPException(400, "ADC_SCALE: 0..7 (0..42 дБ)")
+    text = await _es_cmd(port, f"CMD:esadc {body.adc}")
+    if '"ready":1' not in text:
+        raise HTTPException(502, "плата не ответила на ES8311 ADC")
+    return {"ok": True, "adc": body.adc, **( _es_parse_json(text) or {})}
+
+
+@app.get("/api/es/reg")
+async def api_es_read_reg(reg: int) -> dict:
+    _es_require_stm()
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта STM32")
+    if not (0 <= reg <= 0xFF):
+        raise HTTPException(400, "регистр: 0..0xFF")
+    text = await _es_cmd(port, f"CMD:esreg 0x{reg:02X}", needle="ES8311:REG", timeout=4.0)
+    m = re.search(r"ES8311:REG\s+0x([0-9A-Fa-f]{2})=0x([0-9A-Fa-f]{2})", text)
+    if not m:
+        raise HTTPException(502, "плата не ответила на чтение регистра")
+    return {"ok": True, "reg": int(m.group(1), 16), "value": int(m.group(2), 16)}
+
+
+@app.post("/api/es/reg")
+async def api_es_reg(body: EsRegBody) -> dict:
+    _es_require_stm()
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта STM32")
+    if not (0 <= body.reg <= 0xFF and 0 <= body.value <= 0xFF):
+        raise HTTPException(400, "регистр/значение: 0..0xFF")
+    text = await _es_cmd(port, f"CMD:esreg 0x{body.reg:02X} 0x{body.value:02X}",
+                         needle="ES8311:REG", timeout=4.0)
+    if "ES8311:REG" not in text:
+        raise HTTPException(502, "плата не ответила на запись регистра")
+    return {"ok": True, "reg": body.reg, "value": body.value}
+
+
+@app.post("/api/es/gain")
+async def api_es_gain(body: EsGainBody) -> dict:
+    _es_require_stm()
+    a = await _get_assistant()
+    g = max(0, min(int(body.gain), 6))
+    a.gain = g
+    _asr_save(a)
+    port = await pick_port()
+    applied = False
+    if port:
+        r = await sup("POST", "/api/uart/write",
+                      {"port": port, "baud": BAUD,
+                       "text": f"CMD:micgain {g}\n"}, timeout=10)
+        applied = bool(r.get("ok"))
+    return {"ok": True, "gain": g, "applied": applied}
 
 
 @app.post("/api/assistant/gain")

@@ -660,13 +660,19 @@ static void audio_tx_fill(unsigned half)
 {
     if (!audio_play_active) return;
     unsigned base = half * 256U;
-    for (unsigned i = 0; i < 256U; i++) {
+    /* DMA-половина = 256 слов = 128 стереокадров (L+R по 16/32 бит).
+     * Источник моно: один и тот же отсчёт обязан попасть и в L, и в R.
+     * Раньше 256 отсчётов писались по одному в слово, то есть L и R
+     * получали соседние (разные) отсчёты, а воспроизведение шло вдвое
+     * быстрее и с разными каналами. */
+    for (unsigned i = 0; i < 128U; i++) {
         uint16_t v = 0;
         if (audio_tail != audio_head) {
             v = audio_ring[audio_tail];
             audio_tail = (uint16_t)((audio_tail + 1U) % AUDIO_RING_SAMPLES);
         }
-        mic_tx_put(base + i, (int16_t)v);
+        mic_tx_put(base + 2U * i,      (int16_t)v);
+        mic_tx_put(base + 2U * i + 1U, (int16_t)v);
     }
     if (audio_ending && audio_head == audio_tail) {
         audio_play_active = 0;
@@ -901,6 +907,21 @@ void MIC_AudioEnd(void)
 #endif
 }
 
+void MIC_AudioStop(void)
+{
+#if defined(BOARD_VARIANT_ES8311)
+    audio_play_active = 0;
+    audio_ending = 0;
+    audio_head = audio_tail = 0;
+    memset(mic_tx, 0, sizeof(mic_tx));
+    if (audio_owned_clock && mic_run && !mic_stream_on && !mic_tone_on) {
+        MIC_Run(0);
+        audio_owned_clock = 0;
+    }
+#else
+#endif
+}
+
 void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s)
 {
 #if defined(BOARD_VARIANT_ES8311)
@@ -928,10 +949,13 @@ static void mic_tone_fill(void)
     int amp = mic_tone_vol * 327;
     if (amp < 0) amp = 0;
     if (amp > 32767) amp = 32767;
-    for (int i = 0; i < (int)(sizeof(mic_tx) / sizeof(mic_tx[0])); i++) {
+    unsigned frames = (unsigned)(sizeof(mic_tx) / sizeof(mic_tx[0])) / 2U;
+    for (unsigned i = 0; i < frames; i++) {
         float ph = 2.0f * 3.14159265f * (float)mic_tone_freq
-                   * (float)i / 16000.0f;
-        mic_tx_put((unsigned)i, (int16_t)(sinf(ph) * (float)amp));
+                   * (float)i / (float)BOARD_SAMPLE_RATE;
+        int16_t v = (int16_t)(sinf(ph) * (float)amp);
+        mic_tx_put(2U * i,      v);   /* L */
+        mic_tx_put(2U * i + 1U, v);   /* R: то же моно */
     }
 }
 

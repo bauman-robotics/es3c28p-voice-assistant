@@ -1573,8 +1573,12 @@ async def api_speaker_stop() -> dict:
     port = await pick_port()
     if not port:
         raise HTTPException(409, "нет порта")
+    # 0x0A — немедленный AUDIO_STOP (новые прошивки). Дополнительно 0x09
+    # AUDIO_END: старые STM32-прошивки не знают 0x0A, но по END доигрывают
+    # кольцо за ~64 мс и останавливаются.
+    frames = _audio_frame(bytes([0x0A])) + _audio_frame(bytes([0x09]))
     r = await sup("POST", "/api/uart/write",
-                  {"port": port, "baud": BAUD, "hex": _audio_frame(bytes([0x0A])).hex()},
+                  {"port": port, "baud": BAUD, "hex": frames.hex()},
                   timeout=30)
     return {"ok": r.get("ok", False), "detail": r.get("detail")}
 

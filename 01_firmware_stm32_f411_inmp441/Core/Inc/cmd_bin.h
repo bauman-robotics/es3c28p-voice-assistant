@@ -25,6 +25,7 @@
 #define BIN_OP_AUDIO_BEGIN 0x07 /* u32 rate, u16 ch, u16 bits */
 #define BIN_OP_AUDIO_DATA  0x08 /* PCM s16le mono */
 #define BIN_OP_AUDIO_END   0x09 /* конец потока */
+#define BIN_OP_AUDIO_STOP  0x0A /* немедленная остановка AUDIO */
 
 /* Размер полезной нагрузки кадра */
 #define BIN_MAX_PAYLOAD  1088

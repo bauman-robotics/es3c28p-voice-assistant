@@ -169,6 +169,10 @@ static void bin_dispatch(const uint8_t *p, int n)
     case BIN_OP_AUDIO_END:
         MIC_AudioEnd();
         break;
+    case BIN_OP_AUDIO_STOP:
+        MIC_AudioStop();
+        bin_reply(BIN_OP_AUDIO_STOP, 0, NULL, 0);
+        break;
 
     case BIN_OP_TEXT:
         chat_show_text((const char *)(p + 1));

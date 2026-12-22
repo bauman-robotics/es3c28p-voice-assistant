@@ -229,8 +229,13 @@ static lv_obj_t *create_text_screen(const char *title, bool asr)
     lv_obj_set_style_border_width(ta, 1, 0);
     lv_obj_set_style_radius(ta, 4, 0);
     lv_obj_set_style_pad_all(ta, 6, 0);
-    lv_obj_set_style_bg_color(ta, lv_color_make(0, 40, 12), LV_PART_CURSOR);
-    lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, LV_PART_CURSOR);
+    /* Курсор в окне вывода не нужен: мигающая вертикальная черта
+     * отвлекает и выглядит как лишний символ под меткой микрофона. */
+    lv_obj_set_style_bg_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+    lv_obj_set_style_text_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+    lv_obj_set_style_border_width(ta, 0, LV_PART_CURSOR);
+    lv_obj_set_style_outline_width(ta, 0, LV_PART_CURSOR);
+    lv_obj_set_style_shadow_width(ta, 0, LV_PART_CURSOR);
     lv_textarea_set_text(ta, "");
     if (!asr) {
         lv_obj_add_event_cb(ta, bigtext_exit_cb, LV_EVENT_CLICKED, NULL);

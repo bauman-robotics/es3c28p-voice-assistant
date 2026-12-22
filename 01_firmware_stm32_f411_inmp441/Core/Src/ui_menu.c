@@ -534,8 +534,12 @@ void ui_show_bigtext(void)
     lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(ta, UI_TEXT, 0);
     lv_obj_set_style_border_width(ta, 0, 0);
-    lv_obj_set_style_bg_color(ta, UI_CARD, LV_PART_CURSOR);
-    lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, LV_PART_CURSOR);
+    /* Курсор в окне вывода не нужен: это не поле ввода. */
+    lv_obj_set_style_bg_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+    lv_obj_set_style_text_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+    lv_obj_set_style_border_width(ta, 0, LV_PART_CURSOR);
+    lv_obj_set_style_outline_width(ta, 0, LV_PART_CURSOR);
+    lv_obj_set_style_shadow_width(ta, 0, LV_PART_CURSOR);
 #else
     lv_obj_set_style_bg_color(ta, lv_color_white(), 0);
     lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, 0);
@@ -590,8 +594,12 @@ void ui_show_asr(void)
     lv_obj_set_style_border_width(ta, 1, 0);
     lv_obj_set_style_radius(ta, 4, 0);
     lv_obj_set_style_pad_all(ta, 6, 0);
-    lv_obj_set_style_bg_color(ta, lv_color_make(0, 40, 12), LV_PART_CURSOR);
-    lv_obj_set_style_bg_opa(ta, LV_OPA_COVER, LV_PART_CURSOR);
+    /* Курсор в окне вывода не нужен. */
+    lv_obj_set_style_bg_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+    lv_obj_set_style_text_opa(ta, LV_OPA_TRANSP, LV_PART_CURSOR);
+    lv_obj_set_style_border_width(ta, 0, LV_PART_CURSOR);
+    lv_obj_set_style_outline_width(ta, 0, LV_PART_CURSOR);
+    lv_obj_set_style_shadow_width(ta, 0, LV_PART_CURSOR);
 
     chat_set_sink(ta);                       /* текст с ПК идёт сюда */
 

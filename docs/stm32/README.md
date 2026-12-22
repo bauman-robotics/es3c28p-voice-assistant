@@ -13,6 +13,8 @@
 - [06_es8311_vs_inmp441_1_8.md](06_es8311_vs_inmp441_1_8.md) — спектры
   счёта 1–8 на ES8311 и INMP441, разница и причины.
   PDF-версия: [06_es8311_vs_inmp441_1_8.pdf](06_es8311_vs_inmp441_1_8.pdf).
+- [07_es8311_registers.md](07_es8311_registers.md) — текущие регистры ES8311
+  и эксперименты с HPF/PGA/ADC gain.
 - Распиновка INMP441/дисплея/тача:
   [45_pinout.md](../../01_firmware_stm32_f411_inmp441/info/45_pinout.md)
 - Выводы MSP2807: [00_pinouts.md](../../01_firmware_stm32_f411_inmp441/info/00_pinouts.md)

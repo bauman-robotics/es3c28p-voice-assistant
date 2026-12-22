@@ -95,6 +95,13 @@ static int pga_to_db(int pga)
     return pga * 3;
 }
 
+void ES8311_SetAmp(int on)
+{
+    /* NS4150B SD: PB12, активный высокий. Держим выключенным, пока
+     * реально не выводим звук: иначе 32-битный ES8311/DAC шумит в динамик. */
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
 int ES8311_SetWordLength(int bits)
 {
     if (!s_ready) return -1;
@@ -232,7 +239,7 @@ int ES8311_Init(void)
     err |= wr(0x14, 0x14);
     if (err) goto fail;
 
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);  /* включить NS4150B */
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET); /* NS4150B выключен по умолчанию */
     s_ready = 1;
 #if defined(BOARD_INMP441_INPUT)
     chat_send("[ES8311] готов: I2C 0x18, I2S 16-bit, только DAC, NS4150B SD=PB12; микрофон INMP441 на PB4");

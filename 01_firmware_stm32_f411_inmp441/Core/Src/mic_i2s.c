@@ -735,6 +735,7 @@ static void audio_tx_fill(unsigned half)
     }
     if (audio_ending && audio_head == audio_tail) {
         audio_play_active = 0;
+        ES8311_SetAmp(0);
     }
 }
 
@@ -946,6 +947,7 @@ void MIC_ClockOnly(int on)
         audio_head = audio_tail = 0;
         audio_owned_clock = 0;
         memset(mic_tx, 0, sizeof(mic_tx));
+        ES8311_SetAmp(0);                  /* нет вывода — усилитель выключен */
         mic_led(0);                        /* такта нет — лампа погашена */
         mic_stream_on = 0;
         mic_half_ready = 0;
@@ -982,6 +984,7 @@ void MIC_AudioBegin(int rate, int channels, int bits)
     audio_head = audio_tail = 0;
     audio_ending = 0;
     audio_play_active = 1;
+    ES8311_SetAmp(1);
     if (!mic_run) mic_run = 1;
     if (!mic_dma_running) {
         MIC_ClockOnly(1);
@@ -1015,7 +1018,10 @@ void MIC_AudioEnd(void)
 {
 #if defined(BOARD_VARIANT_ES8311)
     audio_ending = 1;
-    if (audio_head == audio_tail) audio_play_active = 0;
+    if (audio_head == audio_tail) {
+        audio_play_active = 0;
+        ES8311_SetAmp(0);
+    }
     if (audio_owned_clock && !mic_stream_on && mic_run) {
         /* дадим DMA доиграть последние 64 мс, остановка ниже — в основном
          * цикле/по следующему AUDIO_BEGIN; пока просто не трогаем такт */
@@ -1030,6 +1036,7 @@ void MIC_AudioStop(void)
     audio_play_active = 0;
     audio_ending = 0;
     audio_head = audio_tail = 0;
+    ES8311_SetAmp(0);
     memset(mic_tx, 0, sizeof(mic_tx));
     if (audio_owned_clock && mic_run && !mic_stream_on && !mic_tone_on) {
         MIC_Run(0);
@@ -1105,6 +1112,7 @@ void MIC_ToneOn(int freq, int vol_pct)
     if (freq >= 50 && freq <= 7000) mic_tone_freq = freq;
     if (vol_pct >= 0 && vol_pct <= 100) mic_tone_vol = vol_pct;
     mic_tone_on = 1;
+    ES8311_SetAmp(1);
     audio_play_active = 0;
     audio_ending = 0;
     audio_head = audio_tail = 0;
@@ -1133,6 +1141,7 @@ void MIC_ToneOn(int freq, int vol_pct)
 void MIC_ToneOff(void)
 {
     mic_tone_on = 0;
+    ES8311_SetAmp(0);
     memset(mic_tx, 0, sizeof(mic_tx));
     if (mic_tone_owned && mic_run && !mic_stream_on) MIC_Run(0);
     mic_tone_owned = 0;

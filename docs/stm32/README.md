@@ -23,6 +23,9 @@
   план чередования 16-bit динамик / 32-bit микрофон.
 - [11_stm32_tone_phase.md](11_stm32_tone_phase.md) — щелчки внутреннего
   тона: скачок фазы на границе DMA-буфера, исправление через DMA-callback.
+- [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
+  простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
+  без активного вывода.
 - Распиновка INMP441/дисплея/тача:
   [45_pinout.md](../../01_firmware_stm32_f411_inmp441/info/45_pinout.md)
 - Выводы MSP2807: [00_pinouts.md](../../01_firmware_stm32_f411_inmp441/info/00_pinouts.md)

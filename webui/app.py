@@ -62,6 +62,10 @@ BOARD = (os.environ.get("BOARD") or "esp32").strip().lower()
 if BOARD not in ("esp32", "stm32"):
     BOARD = "esp32"
 BOARD_LABEL = "ESP32-S3" if BOARD == "esp32" else "STM32F411"
+WINDOW_TITLE = (os.environ.get("STM32_WEBUI_TITLE", "").strip()
+                if BOARD == "stm32" else "")
+if BOARD == "stm32" and not WINDOW_TITLE:
+    WINDOW_TITLE = "Плата STM32F411 · LVGL 9"
 STM32_ROOT = Path(os.environ.get(
     "STM32_PROJECT", "/home/ypc/projects/31_Dsh_ili9341_stm32f411"))
 if BOARD == "stm32":
@@ -435,10 +439,10 @@ async def index() -> HTMLResponse:
     html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
     if BOARD == "stm32":
         html = html.replace("<title>Плата ESP32-S3 · ES3C28P · LVGL</title>",
-                            "<title>Плата STM32F411 · LVGL 9</title>")
+                            f"<title>{WINDOW_TITLE}</title>")
         html = html.replace(
             "<h1>Плата <span>ESP32-S3</span> · ES3C28P · LVGL 9</h1>",
-            "<h1>Плата STM32F411 · LVGL 9</h1>")
+            f"<h1>{WINDOW_TITLE}</h1>")
     # без запрета кэша браузер после обновления интерфейса показывает старую
     # страницу и «новых вкладок не видно»
     return HTMLResponse(html, headers={

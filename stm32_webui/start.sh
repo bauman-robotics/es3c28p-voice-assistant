@@ -19,8 +19,13 @@ if [[ -f "$PID" ]] && kill -0 "$(cat "$PID")" 2>/dev/null; then
   echo "уже запущен, pid $(cat "$PID")"; exit 0
 fi
 # Окно одно на обе платы: общий webui/app.py, профиль STM32 через BOARD.
+TITLE="${STM32_WEBUI_TITLE:-}"
+if [[ -z "$TITLE" ]]; then
+  if [[ "$INSTANCE" == "main" ]]; then TITLE="stm32_макет"; else TITLE="stm32_старая"; fi
+fi
 nohup env BOARD=stm32 STM32_SUP_URL="${STM32_SUP_URL:-http://127.0.0.1:8095}" \
   STM32_PROJECT="${STM32_PROJECT:-/home/ypc/projects/31_Dsh_ili9341_stm32f411}" \
+  STM32_WEBUI_TITLE="$TITLE" \
   "$PY" "$ROOT/webui/app.py" --port "$PORT" >> "$LOG" 2>&1 &
 echo $! > "$PID"
 sleep 2

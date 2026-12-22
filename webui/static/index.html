@@ -1084,6 +1084,10 @@ function pill(id, text, cls) {
 }
 
 let boardInfoPort = null;
+function pageTitleText() {
+  return (document.querySelector('h1')?.textContent || '').trim() ||
+    'Плата STM32F411 · LVGL 9';
+}
 async function readBoardInfo() {
   const el = $('p-boardinfo');
   if (el) { el.textContent = 'плата: читаю…'; el.className = 'pill'; }
@@ -1095,9 +1099,7 @@ async function readBoardInfo() {
       pill('p-boardinfo', 'плата: ' + bname + ' · ' + (i.hw || '?') +
            ' · fw ' + (i.fw || '?'), 'ok');
       if (el) el.title = 'UID ' + (i.uid || '?');
-      document.title = String(document.querySelector('h1')?.textContent || '').includes('STM32F411')
-        ? 'Плата STM32F411 · LVGL 9'
-        : bname + ' — окно платы';
+      document.title = pageTitleText();
       const isEs = String(i.hw || '').toUpperCase().includes('ES8311');
       const esBtn = $('tabbtn-es');
       if (esBtn) esBtn.style.display = isEs ? '' : 'none';
@@ -1107,7 +1109,7 @@ async function readBoardInfo() {
            (boardInfoPort ? ' · ' + boardInfoPort : '') +
            (CUR_PORT_SERIAL ? ' · USB ' + CUR_PORT_SERIAL : '') +
            (r.detail ? ' (' + r.detail + ')' : ''), 'warn');
-      document.title = 'Плата STM32F411 · LVGL 9';
+      document.title = pageTitleText();
     }
   } catch (e) {
     pill('p-boardinfo', 'плата: ошибка чтения версии', 'err');
@@ -1125,7 +1127,7 @@ async function checkBoardId() {
       pill('p-boardinfo', 'ID: ' + bname + ' · UID ' + (i.uid || '?') +
            ' · ' + (i.hw || '?'), 'ok');
       if (el) el.title = 'Порт: ' + (boardInfoPort || '?');
-      document.title = 'Плата STM32F411 · LVGL 9';
+      document.title = pageTitleText();
       const isEs = String(i.hw || '').toUpperCase().includes('ES8311');
       const esBtn = $('tabbtn-es');
       if (esBtn) esBtn.style.display = isEs ? '' : 'none';

@@ -26,6 +26,9 @@
 - [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
   простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
   без активного вывода.
+- [17_strategy_16bit_audio_32bit_mic.md](17_strategy_16bit_audio_32bit_mic.md) —
+  стратегия: 16-bit audio TX + 32-bit mic RX DMA; 32-bit TX не используем
+  (внешняя рекомендация + наш тест D9).
 - [16_32bit_audio_test.md](16_32bit_audio_test.md) — изолированный тест
   32-bit ES8311: x4/32-bit SDP недостаточно, D9 тоже не 1 кГц; 16-bit
   восстановлен, 32-bit требует дальнейшей отладки.

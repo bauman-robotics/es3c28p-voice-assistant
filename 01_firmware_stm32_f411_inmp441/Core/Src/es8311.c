@@ -149,8 +149,9 @@ int ES8311_Init(void)
     reg &= (uint8_t)~0x60;
     err |= wr(0x31, reg);                  /* unmute DAC */
 
-    /* Вариант 1: 0x1C=0x4A — ADC_HPF=0 (freeze offset), HPFS2=0x0A. */
-    err |= wr(0x1C, 0x4A);
+    /* Вариант 2: 0x1B=0x05, 0x1C=0x65 — dynamic HPF, HPFS1/2=5. */
+    err |= wr(0x1B, 0x05);
+    err |= wr(0x1C, 0x65);
     if (err) goto fail;
 
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);  /* включить NS4150B */

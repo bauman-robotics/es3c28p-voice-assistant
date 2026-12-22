@@ -1732,3 +1732,11 @@
 - Решение: 32-bit аудиовыход ES8311 исключить; audio — только 16-bit TX;
   mic — 32-bit RX DMA Stream0 Channel3, L_MSB, gain 0.
 - Документ: `docs/stm32/17_strategy_16bit_audio_32bit_mic.md`.
+
+
+### 2026-12-22 — combined 16-bit audio + 32-bit mic DMA проверен
+- `es8311_inmp441_dma`: audio 16-bit (D9: 32 BCLK/кадр, 1000.6 Гц,
+  rms 2311.8), mic после audio (DMA Ch3, ESP hello, gain5: rms 544,
+  300–1000 Гц 74.8%), после micstop audio снова 1000.6 Гц.
+- Amp off в mic-режиме; SDP/DMA alignment переключаются.
+- Документ: `docs/stm32/18_combined_runtime_verified.md`.

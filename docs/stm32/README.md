@@ -26,6 +26,9 @@
 - [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
   простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
   без активного вывода.
+- [18_combined_runtime_verified.md](18_combined_runtime_verified.md) —
+  combined runtime проверен: 16-bit audio TX + 32-bit mic RX DMA Ch3;
+  оба перехода, gain 5, amp-off.
 - [17_strategy_16bit_audio_32bit_mic.md](17_strategy_16bit_audio_32bit_mic.md) —
   стратегия: 16-bit audio TX + 32-bit mic RX DMA; 32-bit TX не используем
   (внешняя рекомендация + наш тест D9).

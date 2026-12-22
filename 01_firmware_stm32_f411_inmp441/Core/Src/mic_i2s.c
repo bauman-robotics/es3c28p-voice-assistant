@@ -889,6 +889,21 @@ void MIC_ClockOnly(int on)
             chat_send("[MIC] ES8311+INMP441 I2S DMA не запустился");
         }
 #elif defined(BOARD_EXT_DMA_RX)
+        /* 16-bit audio: только TX, без RX DMA/ext. */
+        if (mic_audio_mode) {
+            HAL_StatusTypeDef st = HAL_I2S_Transmit_DMA(&hi2s3,
+                (uint16_t *)mic_tx,
+                (uint16_t)(sizeof(mic_tx) / sizeof(mic_tx[0])));
+            if (st == HAL_OK) {
+                __HAL_I2SEXT_DISABLE(&hi2s3);
+                mic_dma_running = 1;
+                mic_led(1);
+                chat_send("[MIC] 16-bit audio TX запущен");
+            } else {
+                chat_send("[MIC] 16-bit audio DMA не запустился");
+            }
+            return;
+        }
         /* TX DMA (ES8311 DAC) + RX DMA (I2S3ext INMP441). */
         mic_phase = 0;
         mic_half_ready = 0;
@@ -963,6 +978,7 @@ void MIC_Run(int on)
     if (on) {
         mic_audio_mode = 0;
         mic_i2s_set_bits(1);
+        ES8311_SetAmp(0);          /* mic-режим: динамик молчит */
     }
 #endif
     mic_run = on ? 1 : 0;
@@ -1272,6 +1288,10 @@ void MIC_RunStep(void)
         int want = (phase < MIC_LED_FLASH_MS);
         if (want != mic_led_on) mic_led(want);
     }
+
+#if defined(BOARD_ES8311_32B)
+    if (mic_audio_mode) { mic_half_ready = 0; return; }
+#endif
 
 #if defined(BOARD_EXT_IRQ_RX)
     if (!mic_run || !mic_ready) return;

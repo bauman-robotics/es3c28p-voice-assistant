@@ -53,6 +53,11 @@ STM32_WEBUI_DIR = PROJ / "stm32_webui"
 STM32_WEBUI_PORT = int(os.environ.get("STM32_WEBUI_PORT", "8077"))
 STM32_WEBUI2_PORT = int(os.environ.get("STM32_WEBUI2_PORT", "8079"))
 ESP32_WEBUI_PORT = int(os.environ.get("ESP32_WEBUI_PORT", "8078"))
+# Проект 36: логический анализатор (свой супервизор :8097 и родное окно :8098)
+LOGIC_PROJECT = Path(os.environ.get(
+    "LOGIC_PROJECT", "/home/ypc/projects/36_I2c_T_sensor/i2c-t-sensor"))
+LOGIC_SUP_URL = os.environ.get("LOGIC_SUP_URL", "http://127.0.0.1:8097")
+LOGIC_GUI_URL = os.environ.get("LOGIC_GUI_URL", "http://127.0.0.1:8098")
 STM32_MIC_DIR = STM32_PROJECT / "data" / "mic"
 REMOTE_MIC_DIR = PROJ / "data" / "stm32_mic"
 
@@ -1048,6 +1053,14 @@ def board_services_status() -> dict:
                 "url": f"http://127.0.0.1:{STM32_WEBUI2_PORT}/",
                 "legacy": True,
             },
+            "logic": {
+                "present": True, "device": "8097/8098",
+                "supervisor": _service_get(f"{LOGIC_SUP_URL}/api/ping"),
+                "webui": _service_get(f"{LOGIC_GUI_URL}/api/status"),
+                "running": (_service_get(f"{LOGIC_SUP_URL}/api/ping") or
+                            _service_get(f"{LOGIC_GUI_URL}/api/status")),
+                "url": f"{LOGIC_GUI_URL}/",
+            },
         },
     }
 
@@ -1197,6 +1210,74 @@ def _run_stm32_script(name: str, env: dict | None = None,
     return {"ok": r.returncode == 0, "rc": r.returncode, "detail": out[-2000:]}
 
 
+def _run_logic_script(name: str, args: list[str] | None = None,
+                      timeout: int = 180) -> dict:
+    script = LOGIC_PROJECT / name
+    if not script.is_file():
+        return {"ok": False, "detail": f"нет {script}"}
+    env = os.environ.copy()
+    env["PORT"] = "8098"          # окно 03_gui-log_analyzer
+    try:
+        r = subprocess.run(["bash", str(script)] + (args or []),
+                           cwd=str(LOGIC_PROJECT), env=env,
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "detail": f"{name}: таймаут {timeout} с"}
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
+    return {"ok": r.returncode == 0, "rc": r.returncode, "detail": out[-3000:]}
+
+
+def _logic_gui(action: str) -> dict:
+    """Управление родным окном через супервизор :8097 (ему доступен /dev и каталог 36)."""
+    try:
+        return _http_json(f"{LOGIC_SUP_URL}/api/gui/log_analyzer/{action}",
+                          "POST", {}, timeout=60)
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
+
+
+def logic_service_control(action: str) -> dict:
+    """Запуск/остановка нативного лог-анализатора: supervisor 8097 + GUI 8098."""
+    if action not in ("start", "stop", "restart"):
+        return {"ok": False, "detail": f"неизвестное действие logic/{action}"}
+    if action in ("stop", "restart"):
+        if _service_get(f"{LOGIC_SUP_URL}/api/ping"):
+            _logic_gui("stop")
+            # штатно гасим сервис :8097; при restart ниже поднимем снова
+            try:
+                _http_json(f"{LOGIC_SUP_URL}/api/shutdown", "POST", {}, timeout=10)
+            except Exception:                            # noqa: BLE001
+                pass
+            for _ in range(30):
+                if not _service_get(f"{LOGIC_SUP_URL}/api/ping"):
+                    break
+                time.sleep(0.2)
+        if action == "stop":
+            return {"ok": True, "detail": "лог-анализатор остановлен",
+                    "action": action, "services": board_services_status()}
+    if action in ("start", "restart"):
+        sup_up = _service_get(f"{LOGIC_SUP_URL}/api/ping")
+        if not sup_up:
+            # :8097 не запущен — поднимаем весь проект 36 (supervisor + GUI)
+            r = _run_logic_script("03_gui-log_analyzer/scripts/5_start_all.sh",
+                                  timeout=180)
+            if not r.get("ok"):
+                return {**r, "action": action, "services": board_services_status()}
+        else:
+            # сервис уже жив: управляем только родным GUI через :8097
+            r = _logic_gui("start")
+            if not r.get("ok"):
+                return {**r, "action": action, "services": board_services_status()}
+        for _ in range(40):
+            if _service_get(f"{LOGIC_SUP_URL}/api/ping") and \
+               _service_get(f"{LOGIC_GUI_URL}/api/status"):
+                break
+            time.sleep(0.2)
+    return {"ok": True, "detail": "лог-анализатор запущен",
+            "action": action, "services": board_services_status()}
+
 def _set_webui_port(webui_port: int, dev: str) -> bool:
     """Привязать окно к порту; webui может быть занят стартом ассистента."""
     for _ in range(20):
@@ -1212,6 +1293,8 @@ def _set_webui_port(webui_port: int, dev: str) -> bool:
 
 
 def board_service_control(board: str, action: str) -> dict:
+    if board == "logic" and action in ("start", "stop", "restart"):
+        return logic_service_control(action)
     if board not in ("esp32", "stm32", "stm32_old") or action not in ("start", "stop", "restart"):
         return {"ok": False, "detail": f"неизвестное действие: {board}/{action}"}
     if board == "stm32_old":
@@ -1647,7 +1730,12 @@ def logic_status() -> dict:
             "devices": devs,
             "scan": scanner,
             "hint": ("" if Path(SIGROK_CLI).is_file()
-                     else "нужен sigrok-cli или портативный tools/sigrok/run.sh")}
+                     else "нужен sigrok-cli или портативный tools/sigrok/run.sh"),
+            "service": {
+                "supervisor": _service_get(f"{LOGIC_SUP_URL}/api/ping"),
+                "gui": _service_get(f"{LOGIC_GUI_URL}/api/status"),
+                "url": f"{LOGIC_GUI_URL}/",
+            }}
 
 
 def logic_capture(body: dict) -> dict:
@@ -1682,6 +1770,62 @@ def logic_capture(body: dict) -> dict:
     return {"ok": True, "file": name, "path": str(path), "lines": lines,
             "samplerate": samplerate, "samples": samples, "channels": channels,
             "cmd": " ".join(cmd)}
+
+
+def logic_service_capture(body: dict) -> dict:
+    """Захват через нативный супервизор :8097 (Saleae/DSLogic).
+
+    Родное GUI :8098 в режиме analyzer постоянно держит USB-прибор, поэтому
+    на время захвата временно останавливаем GUI, затем поднимаем обратно.
+    """
+    if not _service_get(f"{LOGIC_SUP_URL}/api/ping"):
+        logic_service_control("start")
+    gui_was = _service_get(f"{LOGIC_GUI_URL}/api/status")
+    if gui_was:
+        try:
+            _http_json(f"{LOGIC_SUP_URL}/api/gui/log_analyzer/stop", "POST", {},
+                       timeout=30)
+            for _ in range(30):
+                if not _service_get(f"{LOGIC_GUI_URL}/api/status"):
+                    break
+                time.sleep(0.1)
+        except Exception:                              # noqa: BLE001
+            pass
+    r = {"ok": False, "detail": "лог-анализатор не ответил"}
+    try:
+        for attempt in range(60):
+            try:
+                r = _http_json(f"{LOGIC_SUP_URL}/api/logic/capture", "POST", body,
+                               timeout=180)
+            except Exception as e:                      # noqa: BLE001
+                r = {"ok": False, "detail": f"лог-анализатор :8097: {e}"}
+            if r.get("ok"):
+                break
+            detail = str(r.get("detail") or "")
+            if "claim" in detail.lower() or "already" in detail.lower():
+                # GUI мог оставить незавершённый захват :8097; ждём освобождения
+                time.sleep(0.5)
+                continue
+            break
+    finally:
+        if gui_was:
+            try:
+                _http_json(f"{LOGIC_SUP_URL}/api/gui/log_analyzer/start", "POST",
+                           {}, timeout=60)
+            except Exception:                          # noqa: BLE001
+                pass
+    if isinstance(r, dict):
+        r = {**r, "gui_restarted": bool(gui_was)}
+    return r
+
+
+def logic_service_devices() -> dict:
+    if not _service_get(f"{LOGIC_SUP_URL}/api/ping"):
+        return {"ok": False, "detail": "сервис 8097 не запущен"}
+    try:
+        return _http_json(f"{LOGIC_SUP_URL}/api/logic/devices", timeout=30)
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
 
 
 def camera_grab(body: dict) -> dict:
@@ -2060,7 +2204,9 @@ ROUTES = [
     ("POST", "/api/windows/close", "попросить окна плат закрыться"),
     ("POST", "/api/uart/capture", "{port,sec,baud,reset,delay} — лог UART"),
     ("GET", "/api/logic/status", "логический анализатор: sigrok-cli, прошивка, устройства"),
-    ("POST", "/api/logic/capture", "{samplerate,samples,channels} — снять цифровые каналы в CSV"),
+    ("GET", "/api/logic/devices", "приборы нативного лог-анализатора :8097"),
+    ("POST", "/api/logic/capture", "{sec,rate,channels,decode} — захват через нативный :8097"),
+    ("POST", "/api/services/logic/{start,stop,restart}", "сервис лог-анализатора :8097 + GUI :8098"),
     ("POST", "/api/uart/write", "{port,text,baud} — записать байты в порт"),
     ("POST", "/api/stm32/mic/record", "{ms,gain} — записать микрофон STM32"),
     ("POST", "/api/stm32/mic/fetch", "{name} — скопировать запись STM32 в workspace"),
@@ -2241,8 +2387,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(uart_capture(self._body()))
             elif method == "GET" and path == "/api/logic/status":
                 self._send(logic_status())
+            elif method == "GET" and path == "/api/logic/devices":
+                self._send(logic_service_devices())
             elif method == "POST" and path == "/api/logic/capture":
-                self._send(logic_capture(self._body()))
+                self._send(logic_service_capture(self._body()))
             elif method == "POST" and path == "/api/build":
                 self._send(build(self._body()))
             elif method == "POST" and path == "/api/flash":
@@ -2253,7 +2401,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(restart_supervisor())
             elif method == "POST" and path.startswith("/api/services/"):
                 parts = path.split("/")
-                if len(parts) == 5 and parts[3] in ("esp32", "stm32", "stm32_old") and                         parts[4] in ("start", "stop", "restart"):
+                if len(parts) == 5 and parts[3] in ("esp32", "stm32", "stm32_old", "logic") and                         parts[4] in ("start", "stop", "restart"):
                     self._send(board_service_control(parts[3], parts[4]))
                 else:
                     self._send({"ok": False, "detail": f"нет действия {path}"}, 404)

@@ -96,6 +96,18 @@
         <button id="open-stm32" class="btn ghost" onclick="openWindow('stm32')">↗ Открыть окно</button>
       </div>
     </div>
+    <div class="board" id="card-logic">
+      <h3>Лог-анализатор</h3>
+      <div class="rows" id="rows-logic">
+        <div><span class="k">сервис</span><span>…</span></div>
+      </div>
+      <div class="actions">
+        <button id="start-logic" onclick="service('logic','start')">▶ Запустить сервис</button>
+        <button id="stop-logic" class="ghost" onclick="service('logic','stop')">■ Остановить</button>
+        <button id="open-logic" class="btn ghost" onclick="openWindow('logic')">↗ Открыть GUI анализатора</button>
+      </div>
+      <p class="muted" style="margin:8px 0 0">Родное окно 03_gui-log_analyzer · :8098; сервис захвата :8097 (Saleae/DSLogic).</p>
+    </div>
     <div class="board" id="card-stm32_old">
       <h3>STM32F411 — второе окно</h3>
       <div class="rows" id="rows-stm32_old">
@@ -131,25 +143,26 @@ function pill(text, cls) {
 function rows(key, svc) {
   const box = $('rows-' + key);
   if (!box) return;
-  const title = key === 'esp32' ? 'ESP32' : (key === 'stm32_old' ? 'STM32 (old)' : 'STM32');
+  const title = key === 'esp32' ? 'ESP32' : (key === 'stm32_old' ? 'STM32 (old)' : (key === 'logic' ? 'Лог-анализатор' : 'STM32'));
+  const isLogic = key === 'logic';
   const sup = svc.supervisor ? pill('работает', 'ok') : pill('остановлен');
   const web = svc.webui ? pill('работает', 'ok') : pill('остановлен');
-  const board = svc.present ? pill('найдена', 'ok') : pill('не найдена', 'warn');
+  const board = svc.present ? pill(isLogic ? 'сервис' : 'найдена', 'ok') : pill('не найдена', 'warn');
   box.innerHTML =
-    '<div><span class="k">плата</span><span>' + board +
+    '<div><span class="k">' + (isLogic ? 'сервис' : 'плата') + '</span><span>' + board +
       (svc.device ? ' <code>' + svc.device + '</code>' : '') + '</span></div>' +
-    '<div><span class="k">supervisor</span><span>' + sup + '</span></div>' +
-    '<div><span class="k">веб-интерфейс</span><span>' + web + '</span></div>' +
+    '<div><span class="k">' + (isLogic ? 'сервис :8097' : 'supervisor') + '</span><span>' + sup + '</span></div>' +
+    '<div><span class="k">' + (isLogic ? 'GUI :8098' : 'веб-интерфейс') + '</span><span>' + web + '</span></div>' +
     '<div><span class="k">окно</span><span><code>' + svc.url + '</code></span></div>';
-  $('start-' + key).disabled = !svc.present || svc.running;
+  $('start-' + key).disabled = isLogic ? (svc.supervisor && svc.webui) : (!svc.present || svc.running);
   $('stop-' + key).disabled = !svc.running && !svc.supervisor && !svc.webui;
-  $('open-' + key).disabled = !svc.running;
+  $('open-' + key).disabled = isLogic ? !svc.webui : !svc.running;
 }
 async function refreshServices() {
   try {
     const s = await j('/api/services');
     if (s && s.boards) {
-      for (const key of ['esp32', 'stm32', 'stm32_old']) {
+      for (const key of ['esp32', 'stm32', 'stm32_old', 'logic']) {
         if (!s.boards[key]) continue;
         SVC[key] = s.boards[key];
         rows(key, s.boards[key]);
@@ -218,7 +231,7 @@ async function service(board, action) {
       method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'
     });
     $('message').textContent = r.ok ? 'Готово' : ('Ошибка: ' + (r.detail || '?'));
-    if (r.services) for (const key of ['esp32','stm32','stm32_old']) {
+    if (r.services) for (const key of ['esp32','stm32','stm32_old','logic']) {
       if (!r.services.boards[key]) continue;
       SVC[key] = r.services.boards[key]; rows(key, SVC[key]);
     }

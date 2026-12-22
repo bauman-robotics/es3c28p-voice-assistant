@@ -475,6 +475,7 @@ async def api_port(body: PortBody) -> dict:
     if body.device not in devs:
         raise HTTPException(404, f"порта {body.device} нет среди {devs or 'пусто'}")
     _port_override = body.device
+    await _sync_assistant_port()
     return {"ok": True, "port": _port_override, "manual": _port_override}
 
 
@@ -1868,6 +1869,43 @@ async def _assistant_phrase_wav(phrase_id: str, assistant=None) -> dict:
         return await _play_samples(port, x, rate, phrase_id, "phrase", "confirmation")
 
 
+async def _sync_assistant_port() -> None:
+    """Если плата перечислилась на другой ACM, перепривязать ассистента.
+
+    Иначе Assistant продолжает опрашивать старый /dev/ttyACM*; в интерфейсе
+    порт новый, а M-строки не читаются (blocks=0, KeyError 'to').
+    """
+    global _asst
+    if _asst is None:
+        return
+    try:
+        cur = await pick_port()
+    except Exception:                                # noqa: BLE001
+        return
+    if not cur or _asst._port == cur:
+        return
+    was_running = _asst.running
+    try:
+        if was_running:
+            await _asst.stop(close_screen=False)
+    except Exception:                                # noqa: BLE001
+        pass
+    _asst._port = cur
+    _asst._port_changed = True
+    _asst._mic_marker_pending = False
+    _asst._queue_mic_marker()
+    if was_running:
+        try:
+            await _asst.start(gain=_asst.gain, cmds=_asst.cmds_on,
+                              screen=_asst.screen, clipboard=_asst.clipboard,
+                              model=_asst.model_name,
+                              llm_mode=_asst.llm_mode,
+                              tts_engine=_asst.tts_engine,
+                              asr_backend=_asst.asr_backend)
+        except Exception as e:                       # noqa: BLE001
+            _asst.error = f"порт изменён на {cur}, перезапуск не удался: {e}"
+
+
 async def _get_assistant():
     """Создать ассистента при первом обращении (модель грузится лениво)."""
     global _asst
@@ -1886,6 +1924,7 @@ async def _get_assistant():
 
 @app.post("/api/assistant/start")
 async def api_assistant_start(body: AsstBody) -> dict:
+    await _sync_assistant_port()
     a = await _get_assistant()
     return await a.start(gain=body.gain, cmds=body.cmds, screen=body.screen,
                          clipboard=body.clipboard, llm_mode=body.llm_mode,
@@ -1991,6 +2030,7 @@ async def api_assistant_backend(body: AsrBackendBody) -> dict:
 
 @app.get("/api/assistant/state")
 async def api_assistant_state() -> dict:
+    await _sync_assistant_port()
     a = await _get_assistant()
     st = a.state()
     st["watch_error"] = _asr_watch_err
@@ -2355,6 +2395,7 @@ async def _auto_start_assistant(greet: bool = False) -> dict:
     _port_override = dev
     _port_disabled = False
     _ASR_IGNORE_UNTIL = time.time() + 6.0
+    await _sync_assistant_port()
     a = await _get_assistant()
     if a.running:
         if not a.llm_mode:
@@ -2627,6 +2668,7 @@ async def api_assistant_pause() -> dict:
 
 @app.post("/api/assistant/resume")
 async def api_assistant_resume() -> dict:
+    await _sync_assistant_port()
     a = await _get_assistant()
     r = a.resume()
     await a.rearm_mic()

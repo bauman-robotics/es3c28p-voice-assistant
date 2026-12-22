@@ -1407,3 +1407,14 @@
   и сбрасывает `_mic_marker_pending`, чтобы снова отправить `CMD:micmark .`.
 - Вызван в `_greet_llm`, `_llm_loop`, `_relay_confirm` и `/api/assistant/resume`.
 - Webui перезапущен; плата сейчас на `/dev/ttyACM0`.
+
+
+### 2026-12-22 — ассистент перепривязывается при смене ACM
+- Найдена причина «микрофон не включается после приветствия/переподключения»:
+  плата перечислилась на другой `/dev/ttyACM*`, а объект Assistant
+  продолжал опрашивать старый порт; в итоге `blocks=0`, `KeyError 'to'`.
+- Добавлен `_sync_assistant_port()`: при смене порта окна ассистент
+  перезапускается на новом порту; вызывается из assistant state/start/
+  resume, /api/port и auto-start.
+- После перезапуска webui проверено: `running=true, ready=true`,
+  blocks растут (3 → 9 с за 8 с), level 11068, rearms=0.

@@ -356,6 +356,7 @@ class Assistant:
         self._sup = sup                 # async функция (method, path, body)
         self._port = port
         self._baud = baud
+        self._port_changed = False
         # Частота потока платы: INMP441/ESP отдают 16740, ES8311 — 16000.
         # Уточняется из CMD:info при старте (см. _start_locked).
         self.board_rate = BOARD_RATE

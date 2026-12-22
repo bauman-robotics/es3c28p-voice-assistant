@@ -173,6 +173,7 @@
     <button class="ghost small" onclick="disconnectPort()" title="Отключить webui от порта">⏏ Отключить</button>
     <div class="pill" id="p-iface">интерфейс: …</div>
     <button class="ghost small" onclick="readBoardInfo()" title="Прочитать версию платы и прошивки (CMD:info)">ℹ Версия платы</button>
+    <button class="ghost small" id="check-board-id" onclick="checkBoardId()" title="Проверить имя платы, UID и USB-серийник">🔎 Проверить идентификатор платы</button>
     <div class="pill" id="p-boardinfo">плата: …</div>
   </div>
   <div class="spacer"></div>
@@ -1110,6 +1111,32 @@ async function readBoardInfo() {
     }
   } catch (e) {
     pill('p-boardinfo', 'плата: ошибка чтения версии', 'err');
+  }
+}
+
+async function checkBoardId() {
+  const el = $('p-boardinfo');
+  if (el) { el.textContent = 'ID: читаю CMD:info…'; el.className = 'pill'; }
+  try {
+    const r = await api('/api/board/info', null, 'GET');
+    if (r.ok && r.info) {
+      const i = r.info;
+      const bname = i.name || i.board || '?';
+      pill('p-boardinfo', 'ID: ' + bname + ' · UID ' + (i.uid || '?') +
+           ' · ' + (i.hw || '?'), 'ok');
+      if (el) el.title = 'Порт: ' + (boardInfoPort || '?');
+      document.title = 'Плата STM32F411 · LVGL 9';
+      const isEs = String(i.hw || '').toUpperCase().includes('ES8311');
+      const esBtn = $('tabbtn-es');
+      if (esBtn) esBtn.style.display = isEs ? '' : 'none';
+      return;
+    }
+    const st = await api('/api/state', null, 'GET');
+    pill('p-boardinfo', 'ID: нет ответа CMD:info' +
+         (boardInfoPort ? ' · ' + boardInfoPort : '') +
+         (st && st.port_serial ? ' · USB ' + st.port_serial : ''), 'warn');
+  } catch (e) {
+    pill('p-boardinfo', 'ID: ошибка проверки', 'err');
   }
 }
 

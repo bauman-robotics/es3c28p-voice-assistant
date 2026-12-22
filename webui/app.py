@@ -2324,6 +2324,9 @@ async def _greet_llm(a) -> None:
     finally:
         if a.running:
             a.resume()
+            # Приветствие/TTS не должны оставлять плату без приёма:
+            # resume() возобновляет только Vosk, микрофон перевзводим явно.
+            await a.rearm_mic()
 
 
 def _schedule_greeting(a) -> None:
@@ -2625,7 +2628,9 @@ async def api_assistant_pause() -> dict:
 @app.post("/api/assistant/resume")
 async def api_assistant_resume() -> dict:
     a = await _get_assistant()
-    return a.resume()
+    r = a.resume()
+    await a.rearm_mic()
+    return r
 
 
 @app.post("/api/assistant/clear")

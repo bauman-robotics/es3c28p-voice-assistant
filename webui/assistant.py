@@ -634,6 +634,26 @@ class Assistant:
             self._queue_mic_marker()
         return {"ok": True, "paused": False}
 
+    async def rearm_mic(self) -> None:
+        """После TTS/приветствия заново поднять приём и вернуть точку."""
+        if not self.running:
+            return
+        try:
+            await self._sup("POST", "/api/uart/write",
+                            {"port": self._port, "baud": self._baud,
+                             "text": "CMD:micstop\n"
+                                     "CMD:micrun\n"
+                                     f"CMD:micgain {self.gain}\n"
+                                     "CMD:micstream 1\n"},
+                            timeout=20)
+        except Exception:                       # noqa: BLE001
+            pass
+        # Маркер после TTS часто уже был в очереди и поэтому не пере-
+        # отправлялся (см. _drain_outbox/_mic_marker_pending). Сбрасываем
+        # флаг и заново просим точку у платы.
+        self._mic_marker_pending = False
+        self._queue_mic_marker()
+
     async def start(self, gain=None, cmds=None, screen=None,
                     voice_chat=None, clipboard=None, phrases=None,
                     model=None, record=None, asr_backend=None,
@@ -1379,6 +1399,7 @@ class Assistant:
                     # когда recognizer ещё не пересоздан, и он потеряется.
                     if self.running:
                         self.resume()
+                        await self.rearm_mic()
                     self.llm_finished_at = time.time()
                     self.llm_busy = False
         except asyncio.CancelledError:
@@ -1546,6 +1567,7 @@ class Assistant:
         finally:
             if self.running:
                 self.resume()
+                await self.rearm_mic()
 
     # ------------------------------------------------------------------
     async def _drain_outbox(self) -> None:

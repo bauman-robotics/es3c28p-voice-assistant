@@ -162,6 +162,10 @@ async function refreshServices() {
         SVC[key] = s.boards[key];
         rows(key, s.boards[key]);
       }
+      // не оставлять старую ошибку, если сервис уже ответил
+      if ($('message').textContent === 'супервизор недоступен') {
+        $('message').textContent = '';
+      }
     }
   } catch (e) {
     $('message').textContent = 'супервизор недоступен';

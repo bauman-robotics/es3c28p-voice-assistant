@@ -17,6 +17,7 @@
 #include "cmd_bin.h"
 #include "ui_image.h"
 #include "config.h"
+#include "es8311.h"
 
 #if ENABLE_USB_CDC
 #include "usbd_cdc_if.h"
@@ -151,6 +152,13 @@ static void handle_cmd(const char *cmd)
     if (strcmp(cmd, "id") == 0) {
         static const char bid[] = "BOARD:STM32F411\r\n";
         chat_send_raw((const uint8_t *)bid, (uint32_t)sizeof(bid) - 1);
+        return;
+    }
+    if (strcmp(cmd, "es8311") == 0) {
+        char b[96];
+        int n = snprintf(b, sizeof(b), "[ES8311] ready=%d\r\n",
+                         ES8311_IsReady());
+        if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
         return;
     }
     if (strcmp(cmd, "info") == 0) {

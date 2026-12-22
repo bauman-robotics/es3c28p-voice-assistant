@@ -978,6 +978,13 @@ void MIC_ClockOnly(int on)
 
 void MIC_Run(int on)
 {
+    /* Аудио-вывод имеет приоритет: CMD:micrun/мониторинг/ASR или экранный
+     * MIC_Run(1) во время воспроизведения не должен переключать I2S на
+     * 32-bit и убивать звук. После AUDIO_END/MIC_AudioStop флаг снимается. */
+    if (audio_play_active) {
+        chat_send("[MIC] audio active: смена mic-режима отложена");
+        return;
+    }
 #if defined(BOARD_ES8311_32B)
     if (on) {
         mic_audio_mode = 0;

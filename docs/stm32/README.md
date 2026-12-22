@@ -26,6 +26,8 @@
 - [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
   простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
   без активного вывода.
+- [21_micrun_stops_audio.md](21_micrun_stops_audio.md) — остановка звука
+  через 3–4 с: `CMD:micrun` переключал I2S на 32-bit; audio priority в MIC_Run.
 - [20_audio_dropouts.md](20_audio_dropouts.md) — прерывания звука:
   файловый плеер слал 2048-сэмпловые чанки в кольцо 1024; исправлено
   512/prebuffer=1; тест 15 с без пауз.

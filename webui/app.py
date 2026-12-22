@@ -2249,6 +2249,13 @@ async def _find_board() -> str | None:
         b = await sup("GET", "/api/boards", timeout=12)
     except Exception:                                  # noqa: BLE001
         return None
+    # Окно, закреплённое за портом (STM32_PORT / /api/port), не имеет права
+    # «найти» первую попавшуюся плату и перехватить её. Иначе обновление
+    # второго окна сбрасывает его на ACM0 (макет ES8311).
+    if _port_override:
+        for p in b.get("ports", []):
+            if p.get("device") == _port_override and p.get("board") == BOARD:
+                return str(_port_override)
     for p in b.get("ports", []):
         if p.get("board") == BOARD and p.get("device"):
             return str(p["device"])

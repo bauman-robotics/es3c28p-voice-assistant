@@ -18,6 +18,11 @@
 
 #define ES8311_ADDR       (0x18U << 1)
 #define ES8311_I2C_TO     100U
+#if defined(BOARD_ES8311_32B)
+#define ES8311_SDP_WL     0x10U   /* 32-bit serial word */
+#else
+#define ES8311_SDP_WL     0x0CU   /* 16-bit serial word */
+#endif
 
 static I2C_HandleTypeDef hi2c1;
 static int s_ready;
@@ -184,14 +189,14 @@ int ES8311_Init(void)
     err |= wr(0x06, reg);
 
     /* 16-битный I2S, обычный формат. */
-    err |= wr(0x09, 0x0C);
-    err |= wr(0x0A, 0x0C);
+    err |= wr(0x09, ES8311_SDP_WL);
+    err |= wr(0x0A, ES8311_SDP_WL);
 
     /* es8311_start(): ADC+DAC, power up, снять mute DAC. */
     err |= wr(0x00, 0x80);
     err |= wr(0x01, 0xBF);
-    err |= wr(0x09, 0x0C);
-    err |= wr(0x0A, 0x0C);
+    err |= wr(0x09, ES8311_SDP_WL);
+    err |= wr(0x0A, ES8311_SDP_WL);
     err |= wr(0x17, 0xBF);
     err |= wr(0x0E, 0x02);
     err |= wr(0x12, 0x00);

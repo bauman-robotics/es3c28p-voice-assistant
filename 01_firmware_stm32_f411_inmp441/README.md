@@ -96,5 +96,6 @@ DMA TX ES8311. Host для STM32 шлёт пачки по 512 сэмплов с 
 
 ES8311 — только ЦАП/усилитель NS4150B (DI=PB5, I2C PB6/PB7), его АЦП
 выключен. Микрофон — INMP441: SCK=PB3, WS=PA15, SD=PB4 (I2S3ext), L/R=GND,
-VDD=3V3. Flash/board name в CMD:info:
+VDD=3V3. I2S 32-битный слот (ES8311 DAC 32-бит, INMP441 24-бит); это
+исправляет «шум без речи» 16-битного варианта. Flash/board name в CMD:info:
 `hw=F411-ILI9341-ES8311-NS4150B-INMP441`, `name=stm32f411_maket-board`.

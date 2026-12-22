@@ -24,7 +24,22 @@
 I2S_HandleTypeDef hi2s3;                 /* I2S поверх SPI3 (см. HAL)          */
 static DMA_HandleTypeDef hdma_i2s_tx;
 static DMA_HandleTypeDef hdma_i2s_rx;
+#if defined(BOARD_ES8311_32B)
+static uint32_t mic_tx[512];             /* 32-битный TX для DAC ES8311       */
+#else
 static uint16_t mic_tx[512];             /* «тишина» для TX-половины           */
+#endif
+#if defined(BOARD_ES8311_32B)
+static inline void mic_tx_put(unsigned i, int16_t v)
+{
+    mic_tx[i] = ((uint32_t)(int32_t)v) << 16;
+}
+#else
+static inline void mic_tx_put(unsigned i, int16_t v)
+{
+    mic_tx[i] = (uint16_t)v;
+}
+#endif
 static int mic_use_half;
 static int mic_raw_all;    /* micraw отдаёт все куски, включая нули */
 static int mic_gain_shift = 0;   /* цифровое усиление: 0..6 (x1..x64), как GAIN_SHIFT у BPI */
@@ -120,8 +135,13 @@ void HAL_I2S_MspInit(I2S_HandleTypeDef *hi2s)
     hdma_i2s_tx.Init.Direction = DMA_MEMORY_TO_PERIPH;
     hdma_i2s_tx.Init.PeriphInc = DMA_PINC_DISABLE;
     hdma_i2s_tx.Init.MemInc = DMA_MINC_ENABLE;
+#if defined(BOARD_ES8311_32B)
+    hdma_i2s_tx.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
+    hdma_i2s_tx.Init.MemDataAlignment = DMA_MDATAALIGN_WORD;
+#else
     hdma_i2s_tx.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
     hdma_i2s_tx.Init.MemDataAlignment = DMA_MDATAALIGN_HALFWORD;
+#endif
     hdma_i2s_tx.Init.Mode = DMA_CIRCULAR;
     hdma_i2s_tx.Init.Priority = DMA_PRIORITY_MEDIUM;
     hdma_i2s_tx.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
@@ -229,7 +249,9 @@ void MIC_Init(void)
     hi2s3.Init.Mode = I2S_MODE_MASTER_TX;   /* полный дуплекс через ext */
 #endif
     hi2s3.Init.Standard = I2S_STANDARD_PHILLIPS;
-#if defined(BOARD_VARIANT_ES8311)
+#if defined(BOARD_ES8311_32B)
+    hi2s3.Init.DataFormat = I2S_DATAFORMAT_32B;  /* INMP441 24-bit + ES8311 32-bit DAC */
+#elif defined(BOARD_VARIANT_ES8311)
     /* ES8311 в этом варианте настроен на 16-битный слот. */
     hi2s3.Init.DataFormat = I2S_DATAFORMAT_16B;
 #else
@@ -283,7 +305,9 @@ void MIC_Init(void)
      *   16-битный слот (кадр 32 бита): BCLK = 500 кГц → fs ≈ 15.6 кГц, DIV=15
      *   32-битный слот (кадр 64 бита): BCLK надо 1.024 МГц → DIV=7 (≈1.07 МГц)
      * INMP441 отдаёт данные в 32-битном слоте, поэтому по умолчанию ставим его. */
-#if defined(BOARD_VARIANT_ES8311)
+#if defined(BOARD_ES8311_32B)
+    SPI3->I2SPR = 7U;      /* 32-битный слот: BCLK ≈ 1.07 МГц, WS ≈ 16.7 кГц */
+#elif defined(BOARD_VARIANT_ES8311)
     /* 16-кГц 16-битный слот; при измеренной частоте ядра ~15 МГц DIV=14. */
     SPI3->I2SPR = 14U;
 #else
@@ -322,7 +346,7 @@ int MIC_Capture(uint16_t *buf, uint16_t n)
 
     /* Блокирующий обмен: TX шлёт нули, RX принимает от микрофона.
      * 16 кГц × 2 канала × 16 бит = 64 кбит/с, 512 сэмплов ≈ 16 мс. */
-    if (HAL_I2SEx_TransmitReceive(&hi2s3, mic_tx, mic_rx, n, 200) != HAL_OK)
+    if (HAL_I2SEx_TransmitReceive(&hi2s3, (uint16_t *)mic_tx, mic_rx, n, 200) != HAL_OK)
         return -2;
 
     memcpy(buf, mic_rx, (size_t)n * sizeof(uint16_t));
@@ -459,7 +483,32 @@ static uint16_t mic_extract(const uint32_t *buf, uint16_t words, int16_t *out, u
 
 static uint16_t mic_poll_left(int16_t *out, uint16_t n)
 {
-#if defined(BOARD_VARIANT_ES8311)
+#if defined(BOARD_ES8311_32B)
+    /* 32-битный слот: кадр = [L_MSB][L_LSB][R_MSB][R_LSB], 16-битные слова.
+     * Берём только старшее слово левого канала (INMP441, L/R=GND). */
+    SPI_TypeDef *ext = I2SxEXT(SPI3);
+    CLEAR_BIT(ext->CR2, SPI_CR2_RXDMAEN);
+    uint16_t got = 0;
+    uint32_t guard = 0;
+    static uint8_t in_left;
+    static uint8_t half;
+    while (got < n && guard < 4000000U) {
+        guard++;
+        if (ext->SR & SPI_SR_RXNE) {
+            uint16_t w = ext->DR;
+            int left = ((ext->SR & SPI_SR_CHSIDE) == 0);
+            if (left) {
+                if (!in_left) { in_left = 1; half = 0; }
+                if (half == 0) out[got++] = mic_apply_gain((int16_t)w);
+                half ^= 1;
+            } else {
+                in_left = 0;
+                half = 0;
+            }
+        }
+    }
+    return got;
+#elif defined(BOARD_VARIANT_ES8311)
     /* Вход ES8311 — I2S3ext (PB4). DMA расширенного блока не работает,
      * поэтому читаем DR опросом; берём левый слот по SR.CHSIDE. */
     SPI_TypeDef *ext = I2SxEXT(SPI3);
@@ -591,7 +640,7 @@ static void audio_tx_fill(unsigned half)
             v = audio_ring[audio_tail];
             audio_tail = (uint16_t)((audio_tail + 1U) % AUDIO_RING_SAMPLES);
         }
-        mic_tx[base + i] = v;
+        mic_tx_put(base + i, (int16_t)v);
     }
     if (audio_ending && audio_head == audio_tail) {
         audio_play_active = 0;
@@ -677,7 +726,7 @@ void MIC_ClockOnly(int on)
 #if defined(BOARD_VARIANT_ES8311)
         /* Только TX DMA: он генерирует BCLK/WS для кодека. Приём I2S3ext
          * идёт опросом DR в mic_poll_left(), поэтому RX DMA не нужен. */
-        HAL_StatusTypeDef st = HAL_I2S_Transmit_DMA(&hi2s3, mic_tx,
+        HAL_StatusTypeDef st = HAL_I2S_Transmit_DMA(&hi2s3, (uint16_t *)mic_tx,
                                     (uint16_t)(sizeof(mic_tx) / sizeof(mic_tx[0])));
         if (st == HAL_OK) {
             __HAL_I2SEXT_ENABLE(&hi2s3);
@@ -805,7 +854,7 @@ static void mic_tone_fill(void)
     for (int i = 0; i < (int)(sizeof(mic_tx) / sizeof(mic_tx[0])); i++) {
         float ph = 2.0f * 3.14159265f * (float)mic_tone_freq
                    * (float)i / 16000.0f;
-        mic_tx[i] = (uint16_t)(int16_t)(sinf(ph) * (float)amp);
+        mic_tx_put((unsigned)i, (int16_t)(sinf(ph) * (float)amp));
     }
 }
 

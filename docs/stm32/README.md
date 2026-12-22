@@ -8,6 +8,8 @@
   с динамика ESP32, запись микрофоном ES8311 и причина «игл» (x64).
 - [04_board_comparison.md](04_board_comparison.md) — сравнение ES8311 и
   INMP441: тон 1 кГц, три готовые фразы, частота потока и клиппинг.
+- [05_es8311_hum.md](05_es8311_hum.md) — разбор записи 13:54: инфраниз
+  46 Гц после подключения ST-Link/второй платы.
 - Распиновка INMP441/дисплея/тача:
   [45_pinout.md](../../01_firmware_stm32_f411_inmp441/info/45_pinout.md)
 - Выводы MSP2807: [00_pinouts.md](../../01_firmware_stm32_f411_inmp441/info/00_pinouts.md)

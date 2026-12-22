@@ -562,7 +562,7 @@ void MIC_PollCapture(void)
 static volatile int mic_run;
 static int mic_tone_on;
 static int mic_tone_freq = 1000;
-static int mic_tone_vol = 25;      /* 0..100 %, амплитуда синуса */
+static int mic_tone_vol = 2;       /* 0..100 %, амплитуда синуса */
 static int mic_tone_owned;         /* тон сам запустил такт */
 
 /* Лампа на плате (PC13, горит при низком уровне):

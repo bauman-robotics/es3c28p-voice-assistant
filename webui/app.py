@@ -2503,7 +2503,7 @@ async def api_es_tone(body: EsToneBody) -> dict:
         raise HTTPException(409, "нет порта STM32")
     if body.on is True:
         freq = max(50, min(int(body.freq), 7000))
-        vol = body.vol if body.vol is not None else 25
+        vol = body.vol if body.vol is not None else 2
         text = (f"CMD:tone on {freq} {max(0, min(int(vol), 100))}\n"
                 f"CMD:tonevol {max(0, min(int(vol), 100))}\n")
     elif body.on is False:

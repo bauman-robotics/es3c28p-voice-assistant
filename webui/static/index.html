@@ -487,8 +487,8 @@
         </div>
         <div class="row">
           <label>Тон: частота <input id="es-tone-freq" type="number" value="1000" min="50" max="7000" style="width:80px"></label>
-          <label>Громкость <input id="es-tone-vol" type="range" min="0" max="100" value="25" style="vertical-align:middle" oninput="$('es-tone-vol-val').textContent=this.value+'%'; esToneVolume();"></label>
-          <span class="muted" id="es-tone-vol-val">25%</span>
+          <label>Громкость <input id="es-tone-vol" type="range" min="0" max="100" value="2" style="vertical-align:middle" oninput="$('es-tone-vol-val').textContent=this.value+'%'; esToneVolume();"></label>
+          <span class="muted" id="es-tone-vol-val">2%</span>
           <button onclick="esToneOn()">Включить тон</button>
           <button class="ghost" onclick="esToneOff()">Выключить тон</button>
         </div>
@@ -1020,7 +1020,7 @@ async function esWriteReg() {
 }
 async function esToneOn() {
   const freq = Number($('es-tone-freq').value || 1000);
-  const vol = Number($('es-tone-vol').value || 25);
+  const vol = Number($('es-tone-vol').value || 2);
   const r = await api('/api/es/tone', {on: true, freq, vol});
   esSetStatus(r.ok ? ('тон ' + freq + ' Гц, ' + vol + '%') : ('ошибка: ' + (r.detail || '?')));
 }

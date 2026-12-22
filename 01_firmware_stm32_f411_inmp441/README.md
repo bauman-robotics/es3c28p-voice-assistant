@@ -72,7 +72,7 @@ USB CDC (`/dev/serial/by-id/usb-bauman-robotics_STM32F411...`).
 Команды тона:
 
 ```text
-CMD:tone on [freq] [vol%]   # непрерывный синус, например 1000 25
+CMD:tone on [freq] [vol%]   # непрерывный синус, например 1000 2
 CMD:tone off                 # выключить
 CMD:tonevol 0..100           # громкость синуса (амплитуда)
 CMD:tone <freq> <ms>         # совместимость: короткий тон

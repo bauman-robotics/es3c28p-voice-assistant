@@ -227,9 +227,12 @@ async def pick_port() -> str | None:
                 if p.get("board") == BOARD and p.get("device")]
     except Exception:                                  # noqa: BLE001
         devs = []
-    if _port_override and _port_override in devs:
-        return _port_override
-    _port_override = None
+    if _port_override:
+        # Закреплённый порт не сбрасываем при кратком отключении платы:
+        # иначе окно молча перехватит первую плату при переподключении.
+        if _port_override in devs:
+            return _port_override
+        return None
     return devs[0] if devs else None
 
 
@@ -2256,6 +2259,7 @@ async def _find_board() -> str | None:
         for p in b.get("ports", []):
             if p.get("device") == _port_override and p.get("board") == BOARD:
                 return str(_port_override)
+        return None              # плата окна временно отсутствует — не перехватываем
     for p in b.get("ports", []):
         if p.get("board") == BOARD and p.get("device"):
             return str(p["device"])

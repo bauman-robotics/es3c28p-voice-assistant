@@ -168,7 +168,13 @@ void HAL_I2S_MspInit(I2S_HandleTypeDef *hi2s)
     hdma_i2s_tx.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
     HAL_DMA_Init(&hdma_i2s_tx);
 
+#if defined(BOARD_EXT_DMA_RX)
+    /* I2S3ext RX: пробуем DMA1 Stream0 (у SPI3_RX есть оба варианта;
+     * на Stream2 ext-запросы не приходили — HT/TC стояли в нуле). */
+    hdma_i2s_rx.Instance = DMA1_Stream0;
+#else
     hdma_i2s_rx.Instance = DMA1_Stream2;
+#endif
     hdma_i2s_rx.Init.Channel = DMA_CHANNEL_0;
     hdma_i2s_rx.Init.Direction = DMA_PERIPH_TO_MEMORY;
     hdma_i2s_rx.Init.PeriphInc = DMA_PINC_DISABLE;
@@ -184,8 +190,13 @@ void HAL_I2S_MspInit(I2S_HandleTypeDef *hi2s)
 
     HAL_NVIC_SetPriority(DMA1_Stream5_IRQn, 6, 0);   /* ниже дисплея и UART */
     HAL_NVIC_EnableIRQ(DMA1_Stream5_IRQn);
+#if defined(BOARD_EXT_DMA_RX)
+    HAL_NVIC_SetPriority(DMA1_Stream0_IRQn, 6, 0);
+    HAL_NVIC_EnableIRQ(DMA1_Stream0_IRQn);
+#else
     HAL_NVIC_SetPriority(DMA1_Stream2_IRQn, 6, 0);
     HAL_NVIC_EnableIRQ(DMA1_Stream2_IRQn);
+#endif
 
 #if MIC_USE_SD_PB5
     /* PB5 — I2S3_SD (AF6): вход микрофона у основного блока I2S3.
@@ -1269,7 +1280,11 @@ void MIC_PinActivity(void)
 }
 
 void DMA1_Stream5_IRQHandler(void) { HAL_DMA_IRQHandler(&hdma_i2s_tx); }
+#if defined(BOARD_EXT_DMA_RX)
+void DMA1_Stream0_IRQHandler(void) { HAL_DMA_IRQHandler(&hdma_i2s_rx); }
+#else
 void DMA1_Stream2_IRQHandler(void) { HAL_DMA_IRQHandler(&hdma_i2s_rx); }
+#endif
 
 /* ---------- готовность половин буфера ----------
  * В прерывании ТОЛЬКО флаг и счётчик. Копировать буфер здесь нельзя:

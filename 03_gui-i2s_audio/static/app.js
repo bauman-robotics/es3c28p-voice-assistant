@@ -72,6 +72,11 @@ function fullWave() {
   const d = graphData();
   return d && d.wave ? d.wave : [];
 }
+function sessionGaps() {
+  if (!sessionView || !Array.isArray(sessionView.gaps)) return [];
+  return sessionView.gaps.filter(g => g && isFinite(Number(g.at_s)) &&
+                                      isFinite(Number(g.gap_s)));
+}
 function updateFreezeUi() {
   const b = el('btnFreeze');
   if (b) {
@@ -573,6 +578,7 @@ function drawWave() {
     wavePlot = null;
     el('waveMeta').textContent = 'данных пока нет';
     updateWindowUi();
+    drawGapbar();
     g.fillStyle = '#8b949e';
     g.font = '13px sans-serif';
     g.fillText('данных пока нет', pad.l + 8, pad.t + 24);
@@ -591,6 +597,7 @@ function drawWave() {
     wavePlot = null;
     el('waveMeta').textContent = 'данных пока нет';
     updateWindowUi();
+    drawGapbar();
     g.fillStyle = '#8b949e';
     g.font = '13px sans-serif';
     g.fillText('данных пока нет', pad.l + 8, pad.t + 24);
@@ -637,15 +644,19 @@ function drawWave() {
   g.strokeStyle = '#30363d';
   g.beginPath(); g.moveTo(pad.l, pad.t + H / 2); g.lineTo(pad.l + W, pad.t + H / 2); g.stroke();
 
+  const gaps = sessionGaps();
+  const gapTotal = gaps.reduce((a, g) => a + Math.max(0, Number(g.gap_s) || 0), 0);
   wavePlot = {l: pad.l, t: pad.t, w: W, h: H, nFull: nFull, nView: n};
   el('waveMeta').textContent =
     (sessionView ? 'запись · ' : '') +
     data.frames + ' отсчётов · ' + fmtNum(data.duration_s * 1000, 1) + ' мс · ' +
     fmtNum(data.rate_hz, 1) + ' Гц' +
     (zoom ? ' · участок ' + t0.toFixed(1) + '–' + t1.toFixed(1) + ' мс' : '') +
+    (gaps.length ? ' · разрывов: ' + gaps.length + ' (' + fmtNum(gapTotal, 1) + ' с)' : '') +
     (data.downsampled ? ' · обзор (прорежено)' : '') +
     (frozen ? ' · ❄' : '');
   updateWindowUi();
+    drawGapbar();
 
   const x = i => pad.l + (n === 1 ? 0 : W * i / (n - 1));
   const y = v => pad.t + H * (lim - v) / (2 * lim);
@@ -668,6 +679,27 @@ function drawWave() {
   g.strokeStyle = '#3fb950';
   g.lineWidth = n > 2500 ? 1 : 1.5;
   g.stroke();
+
+  // реальные разрывы между чанками записи (пунктир + подпись для небольшого числа)
+  for (const gp of gaps) {
+    const atMs = Math.max(0, Number(gp.at_s) || 0) * 1000;
+    if (atMs < t0 - 0.001 || atMs > t1 + 0.001) continue;
+    const xp = pad.l + W * (atMs - t0) / (tSpan || 1);
+    g.save();
+    g.strokeStyle = '#8b949e';
+    g.globalAlpha = 0.85;
+    g.lineWidth = 1;
+    g.setLineDash([3, 3]);
+    g.beginPath(); g.moveTo(xp, pad.t); g.lineTo(xp, pad.t + H); g.stroke();
+    g.restore();
+    if (gaps.length <= 12) {
+      g.fillStyle = '#8b949e';
+      g.font = '10px ui-monospace, monospace';
+      const txt = 'разрыв ' + fmtNum(Number(gp.gap_s) || 0, 2) + ' с';
+      const tw = g.measureText(txt).width;
+      g.fillText(txt, Math.min(xp + 3, pad.l + W - tw), pad.t + 10);
+    }
+  }
 
   // последняя точка
   const lx = x(n - 1), ly = y(drawPts[n - 1]);
@@ -757,6 +789,56 @@ function drawSpec() {
   g.strokeStyle = '#3fb950';
   g.lineWidth = 2;
   g.stroke();
+}
+
+function drawGapbar() {
+  const c = el('gapbar');
+  if (!c) return;
+  const d = sessionView;
+  const gaps = sessionGaps()
+    .slice()
+    .sort((a, b) => Number(a.at_s) - Number(b.at_s));
+  if (!d || !gaps.length || !(d.duration_s > 0)) {
+    c.style.display = 'none';
+    return;
+  }
+  c.style.display = 'block';
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth || 600;
+  const h = 18;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+  }
+  const g = c.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const pad = {l: 44, r: 12};
+  const W = Math.max(1, w - pad.l - pad.r);
+  const y = 4, bh = 10;
+  const gapTotal = gaps.reduce((a, gp) => a + Math.max(0, Number(gp.gap_s) || 0), 0);
+  const total = Math.max(1e-9, Number(d.duration_s) + gapTotal);
+  let pos = 0;
+  let prevAt = 0;
+  const seg = (len, color) => {
+    len = Number(len) || 0;
+    if (len <= 0) return;
+    const x = pad.l + W * pos / total;
+    const ww = W * len / total;
+    g.fillStyle = color;
+    g.fillRect(x, y, Math.max(0.6, ww), bh);
+    pos += len;
+  };
+  for (const gp of gaps) {
+    const at = Math.max(0, Math.min(Number(d.duration_s) || 0, Number(gp.at_s) || 0));
+    seg(Math.max(0, at - prevAt), 'rgba(63,185,80,.55)');
+    seg(Math.max(0, Number(gp.gap_s) || 0), 'rgba(139,148,158,.60)');
+    prevAt = at;
+  }
+  seg(Math.max(0, (Number(d.duration_s) || 0) - prevAt), 'rgba(63,185,80,.55)');
+  g.strokeStyle = '#30363d';
+  g.lineWidth = 1;
+  g.strokeRect(pad.l, y, W, bh);
 }
 
 /* ------------------------------------------------------------------ */
@@ -870,6 +952,7 @@ el('wave').addEventListener('wheel', (e) => {
 window.addEventListener('resize', () => {
   drawWave();
   drawSpec();
+  drawGapbar();
 });
 
 updateFreezeUi();

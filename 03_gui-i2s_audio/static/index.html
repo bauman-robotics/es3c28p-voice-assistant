@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>I2S · визуализация звука — лог-анализатор</title>
-<link rel="stylesheet" href="/static/app.css?v=20261223g">
+<link rel="stylesheet" href="/static/app.css?v=20261223h">
 </head>
 <body>
 <header>
@@ -65,12 +65,13 @@
               <option value="16000000">16 МГц</option>
             </select>
           </label>
-          <label>длительность
+          <label title="длительность одного окна захвата (чанка); для живого режима — размер чанка">размер чанка
             <select id="selDur" onchange="applyCfg({duration_s:parseFloat(this.value)})">
               <option value="0.05">50 мс</option>
               <option value="0.1">100 мс</option>
               <option value="0.2">200 мс</option>
               <option value="0.5">500 мс</option>
+              <option value="1">1 с</option>
             </select>
           </label>
           <label>усиление WAV
@@ -135,6 +136,7 @@
           <span class="muted" id="waveMeta" style="margin-right:0">—</span>
         </div>
         <canvas id="wave" title="тяните мышью — выделить участок приближения; колесо — зум; двойной клик — весь"></canvas>
+        <canvas id="gapbar" style="display:none" title="реальное время записи: зелёное — записанные чанки, серое — разрывы между захватами"></canvas>
         <div class="winbar">
           <label>окно
             <select id="selWinWidth" onchange="setWindowWidth(this.value)">
@@ -166,6 +168,6 @@
     </div>
   </div>
 </main>
-<script src="/static/app.js?v=20261223g"></script>
+<script src="/static/app.js?v=20261223h"></script>
 </body>
 </html>

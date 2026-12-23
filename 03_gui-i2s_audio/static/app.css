@@ -37,6 +37,7 @@ main{flex:1 1 auto;min-height:0;width:100%;padding:10px;display:flex}
 .row span:last-child{font-variant-numeric:tabular-nums}
 canvas{width:100%;display:block}
 #wave{flex:1 1 auto;min-height:130px;height:auto}
+#gapbar{height:18px;margin-top:4px}
 #spec{height:160px}
 #console{flex:1 1 auto;min-height:70px;overflow:auto;margin:0;white-space:pre-wrap;
          font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;background:#0d1117;

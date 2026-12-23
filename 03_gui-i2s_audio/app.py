@@ -191,6 +191,8 @@ def session_start() -> None:
             "wav_bytes": 0,
             "samples": 0,
             "chunks": 0,
+            "gaps": [],
+            "last_cap_end": 0.0,
             "input": "",
             "signals": {},
             "data_line": 0,
@@ -204,7 +206,7 @@ def session_start() -> None:
     console_add("живой захват: запись сессии начата")
 
 
-def session_append(pcm_bytes: bytes, result: dict) -> None:
+def session_append(pcm_bytes: bytes, result: dict, cap_end: float | None = None) -> None:
     """Дописать PCM-чанк в текущую запись (пока сессия активна)."""
     if not pcm_bytes:
         return
@@ -229,6 +231,21 @@ def session_append(pcm_bytes: bytes, result: dict) -> None:
                       "channel_used"):
                 if k in result:
                     s[k] = result[k]
+        # реальный разрыв между концом прошлого захвата и началом этого аудио:
+        # cap_end - duration нового чанка = оценка начала его записи в wall-clock
+        cap_end = float(cap_end) if cap_end else time.time()
+        dur = float(result.get("duration_s") or 0.0)
+        prev_end = float(s.get("last_cap_end") or 0.0)
+        if prev_end > 0 and dur > 0:
+            gap = cap_end - dur - prev_end
+            if gap > 0.01:
+                rate_for_pos = float(s.get("rate_hz") or rate or 0.0)
+                at_s = (int(s.get("samples") or 0) / rate_for_pos) if rate_for_pos else 0.0
+                s.setdefault("gaps", []).append({
+                    "at_s": round(at_s, 4),
+                    "gap_s": round(gap, 4),
+                })
+        s["last_cap_end"] = cap_end
         s["chunks"] = int(s.get("chunks") or 0) + 1
         s["samples"] = int(s.get("samples") or 0) + len(pcm_bytes) // 2
         s["last_id"] = result.get("id")
@@ -385,6 +402,8 @@ def _restore_last_session() -> None:
             "wav_bytes": p.stat().st_size,
             "samples": frames,
             "chunks": 0,
+            "gaps": [],
+            "last_cap_end": 0.0,
             "input": "",
             "signals": {},
             "data_line": 0,
@@ -436,6 +455,8 @@ def session_public(max_points: int = 300000) -> dict:
     wf = wave_arr.astype(np.float64)
     spec = _spectrum(wf - wf.mean(), rate)
     duration = total / rate
+    gaps = [g for g in (s.get("gaps") or []) if isinstance(g, dict)]
+    gap_total = sum(max(0.0, float(g.get("gap_s") or 0.0)) for g in gaps)
     return {"ok": True, "session": {
         "id": s.get("id"),
         "source": "запись",
@@ -447,6 +468,10 @@ def session_public(max_points: int = 300000) -> dict:
         "samples": total,
         "rate_hz": round(rate, 2),
         "chunks": int(s.get("chunks") or 0),
+        "gaps": gaps,
+        "gap_count": len(gaps),
+        "gap_total_s": round(gap_total, 4),
+        "wall_s": round(duration + gap_total, 4),
         "wave": [int(v) for v in wave_arr],
         "downsampled": downsampled,
         "spectrum": spec,
@@ -973,6 +998,7 @@ def run_capture(file: str | None = None) -> dict:
             return {"ok": False, "detail": "захват уже идёт"}
         S.busy = True
         try:
+            cap_end_wall = 0.0
             if file:
                 path = _resolve_sr_file(file)
                 cap = {"ok": True, "file": str(path)}
@@ -981,6 +1007,7 @@ def run_capture(file: str | None = None) -> dict:
                 cap = capture_via_supervisor()
                 if not cap.get("ok"):
                     raise RuntimeError(cap.get("detail") or "ошибка захвата")
+                cap_end_wall = time.time()
                 path = Path(str(cap.get("file") or ""))
                 if not path.is_file():
                     raise RuntimeError(f"супервизор не сохранил файл: {path}")
@@ -1001,7 +1028,7 @@ def run_capture(file: str | None = None) -> dict:
                     S.live_chunks += 1
                 S.last_error = None
             if pcm_bytes and not file:
-                session_append(pcm_bytes, result)
+                session_append(pcm_bytes, result, cap_end=cap_end_wall)
             console_add(
                 f"{source_note}: {result['frames']} отсч. @ "
                 f"{result['rate_hz']:.1f} Гц, слот {result['slot_bits']} бит, "

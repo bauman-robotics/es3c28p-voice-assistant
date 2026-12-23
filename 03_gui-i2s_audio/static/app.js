@@ -109,6 +109,105 @@ function zoomReset() {
   drawWave();
 }
 
+/* выбор ширины окна просмотра (мс) и горизонтальная прокрутка окна */
+function setWindowWidth(val) {
+  if (val === 'custom') return;   // текущее выделение мышью — не трогаем
+  if (val === 'full') {
+    zoom = null;
+    zoomDrag = null;
+    drawWave();
+    return;
+  }
+  const data = graphData();
+  const durMs = data && data.duration_s ? data.duration_s * 1000 : 0;
+  const widthMs = parseFloat(val);
+  if (!(durMs > 0) || !(widthMs > 0) || fullWave().length < 2) {
+    drawWave();
+    return;
+  }
+  ensureFrozenForZoom();
+  if (!frozen) { drawWave(); return; }
+  const n = fullWave().length;
+  if (widthMs >= durMs * 0.999) {
+    zoom = null;
+    drawWave();
+    return;
+  }
+  const span = Math.max(2, Math.round((n - 1) * widthMs / durMs));
+  if (span >= n - 1) {
+    zoom = null;
+    drawWave();
+    return;
+  }
+  const curCenter = zoom ? (zoom.i0 + zoom.i1) / 2 : (n - 1) / 2;
+  let i0 = Math.round(curCenter - span / 2);
+  let i1 = i0 + span;
+  if (i0 < 0) { i0 = 0; i1 = span; }
+  if (i1 > n - 1) { i1 = n - 1; i0 = i1 - span; }
+  zoom = {i0, i1};
+  drawWave();
+}
+
+function setWindowScroll(v) {
+  const full = fullWave();
+  if (!zoom || full.length < 2) return;
+  const n = full.length;
+  const span = zoom.i1 - zoom.i0;
+  const maxStart = Math.max(0, n - 1 - span);
+  const frac = Math.max(0, Math.min(1000, Number(v) || 0)) / 1000;
+  const start = Math.round(frac * maxStart);
+  zoom = {i0: start, i1: start + span};
+  drawWave();
+}
+
+function updateWindowUi() {
+  const sel = el('selWinWidth');
+  const sl = el('winScroll');
+  const rng = el('winRange');
+  if (!sel || !sl) return;
+  const data = graphData();
+  const full = fullWave();
+  const n = full.length;
+  const durMs = data && data.duration_s ? data.duration_s * 1000 : 0;
+  if (!zoom || n < 2) {
+    sel.value = 'full';
+    sl.disabled = true;
+    sl.value = 0;
+    if (rng) rng.textContent = durMs ? 'весь кадр ' + fmtNum(durMs, 1) + ' мс' : '—';
+    return;
+  }
+  const span = zoom.i1 - zoom.i0;
+  const maxStart = Math.max(0, n - 1 - span);
+  sl.disabled = maxStart <= 0;
+  sl.value = maxStart > 0 ? Math.round(zoom.i0 / maxStart * 1000) : 0;
+  const winMs = durMs > 0 ? durMs * span / (n - 1) : 0;
+  const t0 = durMs > 0 ? durMs * zoom.i0 / (n - 1) : 0;
+  const t1 = durMs > 0 ? durMs * zoom.i1 / (n - 1) : 0;
+  if (rng) {
+    rng.textContent = fmtNum(t0, 1) + '–' + fmtNum(t1, 1) + ' мс · окно ' +
+      fmtNum(winMs, 1) + ' мс';
+  }
+  let matched = false;
+  for (const o of sel.options) {
+    if (o.value === 'full' || o.value === 'custom') continue;
+    const v = parseFloat(o.value);
+    if (Math.abs(v - winMs) <= Math.max(0.5, winMs * 0.05)) {
+      sel.value = o.value;
+      matched = true;
+      break;
+    }
+  }
+  if (!matched) {
+    if (![...sel.options].some(o => o.value === 'custom')) {
+      const o = document.createElement('option');
+      o.value = 'custom';
+      o.textContent = 'выделение';
+      sel.appendChild(o);
+    }
+    sel.value = 'custom';
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* статус и настройки                                                  */
 /* ------------------------------------------------------------------ */
@@ -363,6 +462,7 @@ function drawWave() {
   if (full.length < 2) {
     wavePlot = null;
     el('waveMeta').textContent = 'данных пока нет';
+    updateWindowUi();
     g.fillStyle = '#8b949e';
     g.font = '13px sans-serif';
     g.fillText('данных пока нет', pad.l + 8, pad.t + 24);
@@ -380,6 +480,7 @@ function drawWave() {
   if (pts.length < 2) {
     wavePlot = null;
     el('waveMeta').textContent = 'данных пока нет';
+    updateWindowUi();
     g.fillStyle = '#8b949e';
     g.font = '13px sans-serif';
     g.fillText('данных пока нет', pad.l + 8, pad.t + 24);
@@ -431,6 +532,7 @@ function drawWave() {
     fmtNum(data.rate_hz, 1) + ' Гц' +
     (zoom ? ' · участок ' + t0.toFixed(1) + '–' + t1.toFixed(1) + ' мс' : '') +
     (frozen ? ' · ❄' : '');
+  updateWindowUi();
 
   const x = i => pad.l + (n === 1 ? 0 : W * i / (n - 1));
   const y = v => pad.t + H * (lim - v) / (2 * lim);

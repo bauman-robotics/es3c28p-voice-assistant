@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>I2S · визуализация звука — лог-анализатор</title>
-<link rel="stylesheet" href="/static/app.css?v=20261223b">
+<link rel="stylesheet" href="/static/app.css?v=20261223c">
 </head>
 <body>
 <header>
@@ -133,6 +133,24 @@
           <span class="muted" id="waveMeta" style="margin-right:0">—</span>
         </div>
         <canvas id="wave" title="тяните мышью — выделить участок приближения; колесо — зум; двойной клик — весь"></canvas>
+        <div class="winbar">
+          <label>окно
+            <select id="selWinWidth" onchange="setWindowWidth(this.value)">
+              <option value="full">весь</option>
+              <option value="200">200 мс</option>
+              <option value="100">100 мс</option>
+              <option value="50">50 мс</option>
+              <option value="20">20 мс</option>
+              <option value="10">10 мс</option>
+              <option value="5">5 мс</option>
+              <option value="2">2 мс</option>
+            </select>
+          </label>
+          <input id="winScroll" type="range" min="0" max="1000" value="0" step="1"
+                 oninput="setWindowScroll(this.value)"
+                 title="горизонтальная прокрутка окна просмотра" disabled>
+          <span class="muted" id="winRange">—</span>
+        </div>
       </div>
       <div class="card spec">
         <div class="head"><span class="muted">спектр</span><span class="muted" id="specMeta" style="margin-right:0">—</span></div>
@@ -146,6 +164,6 @@
     </div>
   </div>
 </main>
-<script src="/static/app.js?v=20261223b"></script>
+<script src="/static/app.js?v=20261223c"></script>
 </body>
 </html>

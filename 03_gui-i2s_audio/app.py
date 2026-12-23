@@ -71,7 +71,7 @@ DEFAULT_CFG = {
         "poll_ms": 700,
         "live_gap_ms": 80,
         "history": 30,
-        "latest_points": 4000,     # обзор /api/latest (только график; сохранение не зависит)
+        "latest_points": 50000,    # обзор /api/latest (только график; сохранение не зависит)
         "session_points": 500000,  # обзор записи /api/session/latest
     },
     "logs": {
@@ -854,8 +854,15 @@ def capture_via_supervisor() -> dict:
         return {"ok": False,
                 "detail": (d or {}).get("detail") if isinstance(d, dict) else "ошибка захвата",
                 "hint": "проверьте анализатор: /api/logic/presence, /api/logic/status"}
+    actual = d.get("samples")
+    if actual is not None and samples and int(actual) < samples * 0.999:
+        console_add(f"внимание: захвачено {int(actual)} из {samples} отсчётов "
+                    f"({int(actual) / max(rate, 1):.3f} из {dur:.3f} с) — "
+                    f"устройство отдало меньше запрошенного", "warn")
     return {"ok": True, "file": d.get("file"), "channels": channels,
-            "rate": rate, "samples": samples, "detail": d.get("detail", "")}
+            "rate": rate, "samples": samples,
+            "samples_actual": int(actual) if actual is not None else None,
+            "detail": d.get("detail", "")}
 
 
 # --------------------------------------------------------------------------- #
@@ -1293,7 +1300,7 @@ def _make_result(dec: dict, path: Path, parsed: dict, from_file: bool) -> dict:
         vals.astype(np.int16), rate, name="lossless_" + wav_name)
 
     spec = _spectrum(centered, rate)
-    wave_pts = _wave_points(centered, _ui_points("latest_points", 4000))
+    wave_pts = _wave_points(centered, _ui_points("latest_points", 50000))
     return {
         "ok": True,
         "id": int(time.time() * 1000),

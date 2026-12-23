@@ -25,9 +25,11 @@ import socket
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
+import zipfile
 import zlib
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1365,12 +1367,80 @@ def logic_gui_open_file(body: dict) -> dict:
     return {"ok": False, "detail": "PulseView не стартовал"}
 
 
+def _channels_list(channels: str) -> list[int]:
+    out: list[int] = []
+    for part in str(channels or "").split(","):
+        tok = part.strip().split("=", 1)[0].strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            try:
+                a, b = (int(x) for x in tok.split("-", 1))
+                out.extend(range(a, b + 1))
+            except ValueError:
+                pass
+        else:
+            try:
+                out.append(int(tok))
+            except ValueError:
+                pass
+    return out
+
+
+def _binary_to_srzip(bin_path: Path, sr_path: Path, rate: int,
+                     channels: list[int], unitsize: int = 2) -> int:
+    """Упаковать бинарный поток sigrok в .sr (srzip) без потерь.
+
+    Бинарный вывод sigrok-cli — те же слова логических каналов (unitsize
+    байт/отсчёт), что пишутся в logic-1-N; metadata/version строим сами.
+    """
+    size = bin_path.stat().st_size
+    n_samples = size // unitsize
+    lines = [
+        "[global]",
+        "sigrok version=0.5.2",
+        "",
+        "[device 1]",
+        "capturefile=logic-1",
+        "total probes=16",
+        f"samplerate={rate} Hz",
+        "total analog=0",
+    ]
+    for c in channels:
+        lines.append(f"probe{c + 1}={c}")
+    lines += ["unitsize=2", ""]
+    metadata = "\n".join(lines)
+    chunk = 16 * 1024 * 1024
+    with zipfile.ZipFile(sr_path, "w", zipfile.ZIP_DEFLATED,
+                         compresslevel=1) as zf:
+        zf.writestr("version", "2")
+        zf.writestr("metadata", metadata)
+        with bin_path.open("rb") as f:
+            idx = 1
+            while True:
+                b = f.read(chunk)
+                if not b:
+                    break
+                zf.writestr(f"logic-1-{idx}", b)
+                idx += 1
+    return n_samples
+
+
 def logic_capture_saleae(body: dict) -> dict:
-    """Снять .sr через sigrok-cli с Saleae Logic16 (для проверки/сессии PulseView)."""
+    """Снять .sr через sigrok-cli с Saleae Logic16 (для проверки/сессии PulseView).
+
+    Пишем sigrok в бинарный файл на /dev/shm: srzip-вывод на диске при
+    8–16 МГц не успевает (sigrok-cli возвращает «Device only sent … samples»
+    и обрывает захват раньше запрошенной длительности). После захвата
+    бинарный поток упаковывается в .sr без потерь.
+    """
     _pulseview_stop()
     rate = int(body.get("rate") or 8_000_000)
     samples = int(body.get("samples") or 4000)
     channels = str(body.get("channels") or "4,5,9")
+    chans = _channels_list(channels)
+    if not chans:
+        return {"ok": False, "detail": "не заданы каналы"}
     LOGIC_DIR.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("i2s_%Y%m%d_%H%M%S")
     path = LOGIC_DIR / f"{stamp}.sr"
@@ -1381,18 +1451,40 @@ def logic_capture_saleae(body: dict) -> dict:
     env = os.environ.copy()
     if SIGROK_FIRMWARE_DIR.is_dir():
         env["SIGROK_FIRMWARE_DIR"] = str(SIGROK_FIRMWARE_DIR)
+    tmp_dir = "/dev/shm" if os.path.isdir("/dev/shm") else str(LOGIC_DIR)
+    fd, bin_name = tempfile.mkstemp(prefix="i2s_capture_", suffix=".bin",
+                                    dir=tmp_dir)
+    os.close(fd)
+    bin_path = Path(bin_name)
     cmd = ["sigrok-cli", "-d", "saleae-logic16",
            "-c", f"samplerate={rate}", "-C", channels,
-           "--samples", str(samples), "-O", "srzip", "-o", str(path)]
+           "--samples", str(samples), "-O", "binary", "-o", str(bin_path)]
     try:
         # длинные окна (до 20 с) пишутся дольше: 60 с + само окно
         r = subprocess.run(cmd, capture_output=True, text=True, env=env,
                            timeout=max(60.0, samples / max(rate, 1) + 60.0))
+        detail = ((r.stdout or "") + (r.stderr or "")).strip()[-1000:]
+        actual = bin_path.stat().st_size // 2 if bin_path.is_file() else 0
+        if r.returncode != 0 or actual <= 0:
+            return {"ok": False, "detail": detail or "бинарный захват пуст",
+                    "rc": r.returncode, "samples": actual,
+                    "requested_samples": samples}
+        n_samples = _binary_to_srzip(bin_path, path, rate, chans, unitsize=2)
+        if n_samples <= 0:
+            return {"ok": False, "detail": detail or "в бинарном захвате 0 отсчётов",
+                    "rc": r.returncode, "samples": 0,
+                    "requested_samples": samples}
+        return {"ok": True, "file": str(path), "rc": r.returncode,
+                "detail": detail, "samples": n_samples,
+                "requested_samples": samples,
+                "duration_s": n_samples / max(rate, 1)}
     except Exception as e:                             # noqa: BLE001
         return {"ok": False, "detail": str(e)}
-    return {"ok": r.returncode == 0 and path.is_file(),
-            "file": str(path), "rc": r.returncode,
-            "detail": ((r.stdout or "") + (r.stderr or "")).strip()[-1000:]}
+    finally:
+        try:
+            bin_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def host_screenshot(body: dict | None = None) -> dict:

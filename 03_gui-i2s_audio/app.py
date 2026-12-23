@@ -270,6 +270,7 @@ def _prune_sessions(keep: int = 10) -> None:
                        key=lambda p: p.stat().st_mtime, reverse=True)
         for old in files[keep:]:
             old.unlink(missing_ok=True)
+            old.with_suffix(".json").unlink(missing_ok=True)
     except Exception:
         pass
 
@@ -319,6 +320,14 @@ def session_finish() -> None:
         s["wav_url"] = f"/api/audio/{wav_name}"
         s["wav_bytes"] = wav_path.stat().st_size
         s["duration_s"] = duration
+    # sidecar-метаданные: последняя запись открывается и после перезапуска сервиса
+    try:
+        meta = {k: v for k, v in s.items() if k not in ("pcm_path", "rate_warned")}
+        meta["active"] = False
+        (AUDIO_DIR / (str(s["id"]) + ".json")).write_text(
+            json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        pass
     _prune_sessions()
     console_add(
         f"живой захват: запись {duration:.1f} с, {samples} отсч., "
@@ -341,6 +350,63 @@ def session_summary() -> dict:
             "wav": s.get("wav"),
             "wav_url": s.get("wav_url"),
         }
+
+
+def _restore_last_session() -> None:
+    """После перезапуска сервиса подхватить последний session_*.wav с диска."""
+    with S.lock:
+        if S.session is not None:
+            return
+    try:
+        files = sorted(AUDIO_DIR.glob("session_*.wav"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+        if not files:
+            return
+        p = files[0]
+        meta: dict = {}
+        mp = p.with_suffix(".json")
+        if mp.is_file():
+            try:
+                meta = json.loads(mp.read_text(encoding="utf-8")) or {}
+            except Exception:
+                meta = {}
+        with wave.open(str(p), "rb") as w:
+            frames = w.getnframes()
+            rate = float(w.getframerate())
+        s = {
+            "id": p.stem,
+            "active": False,
+            "started": meta.get("started", p.stat().st_mtime),
+            "stopped": meta.get("stopped", p.stat().st_mtime),
+            "rate_hz": rate,
+            "pcm_path": "",
+            "wav": p.name,
+            "wav_url": f"/api/audio/{p.name}",
+            "wav_bytes": p.stat().st_size,
+            "samples": frames,
+            "chunks": 0,
+            "input": "",
+            "signals": {},
+            "data_line": 0,
+            "capture_rate_hz": 0.0,
+            "bits_per_frame": 0,
+            "slot_bits": 0,
+            "offset": None,
+            "channel": "",
+            "channel_used": "",
+        }
+        if isinstance(meta, dict):
+            s.update({k: v for k, v in meta.items() if k not in ("pcm_path",)})
+        s.update({"id": p.stem, "active": False, "rate_hz": rate, "wav": p.name,
+                  "wav_url": f"/api/audio/{p.name}",
+                  "wav_bytes": p.stat().st_size, "samples": frames})
+        if rate > 0:
+            s["duration_s"] = frames / rate
+        with S.lock:
+            if S.session is None:
+                S.session = s
+    except Exception:
+        pass
 
 
 def session_public(max_points: int = 300000) -> dict:
@@ -1185,6 +1251,7 @@ def main() -> None:
     PORT_DEFAULT = args.port
     config_load()
     set_live(bool((CFG.get("ui") or {}).get("auto")))
+    _restore_last_session()
     hist_max = max(1, min(int((CFG.get("ui") or {}).get("history") or 30), 50))
     S.history = deque(S.history, maxlen=hist_max)
     console_add(f"сервис запущен: http://{args.host}:{args.port}, "

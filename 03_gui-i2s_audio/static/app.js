@@ -225,9 +225,7 @@ async function loadSession(quiet) {
         player.src = d.wav_url;
         player.load();
       }
-      el('wavLink').innerHTML =
-        '<a href="' + esc(d.wav_url) + '" download="' + esc(d.wav) + '">скачать WAV</a>' +
-        ' · ' + esc(d.wav) + ' · ' + (d.wav_bytes || 0) + ' байт';
+      el('wavLink').innerHTML = wavLinkHtml(d);
     }
     const pill = el('recPill');
     if (pill) pill.style.display = '';
@@ -247,6 +245,15 @@ async function loadSession(quiet) {
   }
 }
 
+function wavLinkHtml(d) {
+  const ll = d.lossless_wav_url;
+  const url = ll || d.wav_url;
+  const name = ll ? d.lossless_wav : d.wav;
+  const label = ll ? 'скачать WAV (без обработки)' : 'скачать WAV (обработанный)';
+  return '<a href="' + esc(url) + '" download="' + esc(name) + '">' + label + '</a>' +
+    ' · ' + esc(d.wav || '') + ' · ' + (d.wav_bytes || 0) + ' байт' +
+    (ll && d.lossless_wav_bytes ? ' · lossless ' + d.lossless_wav_bytes + ' байт' : '');
+}
 function currentSelection() {
   const d = graphData();
   if (!d || !d.wave || d.wave.length < 2) return null;
@@ -282,7 +289,8 @@ async function saveWav() {
     const r = await j('/api/save/wav', {method: 'POST',
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify(sel)});
     if (r.ok) {
-      showSavedInfo('WAV сохранён в data/saved', [r]);
+      showSavedInfo((r.lossless ? 'WAV без обработки сохранён' : 'WAV обработанный сохранён') +
+                    ' в data/saved', [r]);
       flashMeta('WAV: ' + r.file);
     } else {
       showErr('сохранить WAV: ' + (r.detail || 'ошибка'));
@@ -296,8 +304,10 @@ async function saveRaw() {
     const r = await j('/api/save/raw', {method: 'POST',
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify(sel)});
     if (r.ok) {
-      showSavedInfo('raw сохранены в data/saved (' + r.files.length + ')', r.files);
-      flashMeta('raw: сохранено файлов ' + r.files.length);
+      const trimmed = (r.files || []).filter(f => f.trimmed).length;
+      showSavedInfo('raw сохранены в data/saved (' + r.files.length +
+                    (trimmed ? ', обрезано: ' + trimmed : '') + ')', r.files);
+      flashMeta('raw: файлов ' + r.files.length + (trimmed ? ', обрезано ' + trimmed : ''));
     } else {
       showErr('сохранить raw: ' + (r.detail || 'ошибка'));
     }
@@ -616,9 +626,7 @@ function applyLatest(d) {
       player.src = d.wav_url;
       player.load();
     }
-    el('wavLink').innerHTML =
-      '<a href="' + esc(d.wav_url) + '" download="' + esc(d.wav) + '">скачать WAV</a>' +
-      ' · ' + esc(d.wav) + ' · ' + d.wav_bytes + ' байт';
+    el('wavLink').innerHTML = wavLinkHtml(d);
   }
 
   const warns = [];

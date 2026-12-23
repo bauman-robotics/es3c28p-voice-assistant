@@ -66,7 +66,14 @@ DEFAULT_CFG = {
         "offset": "auto",
     },
     "audio": {"gain": 1.0, "remove_dc": True},
-    "ui": {"auto": False, "poll_ms": 700, "live_gap_ms": 80, "history": 30},
+    "ui": {
+        "auto": False,
+        "poll_ms": 700,
+        "live_gap_ms": 80,
+        "history": 30,
+        "latest_points": 4000,     # обзор /api/latest (только график; сохранение не зависит)
+        "session_points": 500000,  # обзор записи /api/session/latest
+    },
     "logs": {
         "keep": 10,        # последние записи сессий (session_*.wav + .json)
         "days": 3.0,       # как в референсе: не старше N суток (0 = без ограничения)
@@ -196,9 +203,11 @@ def session_start() -> None:
             "stopped": 0.0,
             "rate_hz": 0.0,
             "pcm_path": str(AUDIO_DIR / (sid + ".pcm")),
+            "lossless_pcm_path": str(AUDIO_DIR / (sid + ".lossless.pcm")),
             "wav": None,
             "wav_url": None,
             "wav_bytes": 0,
+            "lossless_wav": None,
             "samples": 0,
             "chunks": 0,
             "gaps": [],
@@ -217,8 +226,13 @@ def session_start() -> None:
     console_add("живой захват: запись сессии начата")
 
 
-def session_append(pcm_bytes: bytes, result: dict, cap_end: float | None = None) -> None:
-    """Дописать PCM-чанк в текущую запись (пока сессия активна)."""
+def session_append(pcm_bytes: bytes, result: dict, cap_end: float | None = None,
+                   pcm_raw_bytes: bytes | None = None) -> None:
+    """Дописать PCM-чанк в текущую запись (пока сессия активна).
+
+    pcm_bytes — обработанный PCM для основного WAV (gain/remove_dc);
+    pcm_raw_bytes — исходные декодированные отсчёты для lossless-копии WAV.
+    """
     if not pcm_bytes:
         return
     try:
@@ -268,6 +282,13 @@ def session_append(pcm_bytes: bytes, result: dict, cap_end: float | None = None)
         except Exception as e:  # noqa: BLE001
             console_add(f"запись: ошибка записи PCM: {e}", "error")
             return
+        if pcm_raw_bytes:
+            lp = Path(str(s.get("lossless_pcm_path") or ""))
+            try:
+                with lp.open("ab") as f:
+                    f.write(pcm_raw_bytes)
+            except Exception as e:  # noqa: BLE001
+                console_add(f"запись: ошибка записи lossless PCM: {e}", "warn")
         raw_file = result.get("file")
         if raw_file:
             s.setdefault("raw_files", []).append({
@@ -321,6 +342,11 @@ def _log_cfg() -> dict:
     }
 
 
+def _lossless_twin(p: Path) -> Path:
+    """Парный lossless-WAV для session_/i2s_ WAV (lossless_<имя>)."""
+    return p.with_name("lossless_" + p.name)
+
+
 def rotate_storage() -> None:
     """Циклический буфер записей: последние N сессий/чанков/raw и лимит размера.
 
@@ -358,11 +384,15 @@ def rotate_storage() -> None:
                 protected.add((AUDIO_DIR / str(s["wav"])).resolve())
             if s.get("pcm_path"):
                 protected.add(Path(str(s["pcm_path"])).resolve())
+            if s.get("lossless_wav"):
+                protected.add((AUDIO_DIR / str(s["lossless_wav"])).resolve())
         if S.latest:
             if S.latest.get("file"):
                 protected.add(Path(str(S.latest["file"])).resolve())
             if S.latest.get("wav"):
                 protected.add((AUDIO_DIR / str(S.latest["wav"])).resolve())
+            if S.latest.get("lossless_wav"):
+                protected.add((AUDIO_DIR / str(S.latest["lossless_wav"])).resolve())
 
     def unlink(p: Path) -> None:
         try:
@@ -381,6 +411,7 @@ def rotate_storage() -> None:
                     continue
                 p.unlink(missing_ok=True)
                 p.with_suffix(".json").unlink(missing_ok=True)
+                unlink(_lossless_twin(p))
         for j in AUDIO_DIR.glob("session_*.json"):
             if not j.with_suffix(".wav").is_file():
                 unlink(j)
@@ -390,6 +421,11 @@ def rotate_storage() -> None:
         for i, p in enumerate(chunks):
             if i >= chunk_keep or too_old(p):
                 unlink(p)
+                unlink(_lossless_twin(p))
+        for lp in AUDIO_DIR.glob("lossless_*.wav"):
+            base = lp.name[len("lossless_"):]
+            if not (AUDIO_DIR / base).is_file():
+                unlink(lp)
         # сырые .sr из проекта (создаются супервизором для каждого захвата)
         raw = []
         if LOGIC_DIR.is_dir():
@@ -420,6 +456,15 @@ def rotate_storage() -> None:
                     total -= size
                     if p.suffix == ".wav" and p.name.startswith("session_"):
                         p.with_suffix(".json").unlink(missing_ok=True)
+                    if p.suffix == ".wav" and not p.name.startswith("lossless_"):
+                        twin = _lossless_twin(p)
+                        if twin.is_file() and twin.resolve() not in protected:
+                            try:
+                                tsize = twin.stat().st_size
+                                twin.unlink()
+                                total -= tsize
+                            except OSError:
+                                pass
                 except OSError:
                     pass
     except Exception:
@@ -440,6 +485,7 @@ def session_finish() -> None:
     if samples <= 0 or rate <= 0 or not pcm_path.is_file():
         try:
             pcm_path.unlink(missing_ok=True)
+            Path(str(s.get("lossless_pcm_path") or "")).unlink(missing_ok=True)
         except Exception:
             pass
         with S.lock:
@@ -465,15 +511,41 @@ def session_finish() -> None:
             if S.session is s:
                 s["active"] = True
         return
+    # lossless-копия: исходные отсчёты декодера, без gain/remove_dc/клиппинга
+    lossless_name = None
+    lossless_pcm = Path(str(s.get("lossless_pcm_path") or ""))
+    try:
+        if lossless_pcm.is_file():
+            raw_l = lossless_pcm.read_bytes()
+            raw_l = raw_l[:len(raw_l) // 2 * 2]
+            pcm_l = np.frombuffer(raw_l, dtype="<i2")
+            lossless_name = "lossless_" + wav_name
+            with wave.open(str(AUDIO_DIR / lossless_name), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(int(round(rate)))
+                w.writeframes(pcm_l.tobytes())
+        lossless_pcm.unlink(missing_ok=True)
+    except Exception as e:  # noqa: BLE001
+        console_add(f"запись: lossless WAV не создан: {e}", "warn")
+        lossless_name = None
+        try:
+            lossless_pcm.unlink(missing_ok=True)
+        except OSError:
+            pass
     duration = samples / rate
     with S.lock:
         s["wav"] = wav_name
         s["wav_url"] = f"/api/audio/{wav_name}"
         s["wav_bytes"] = wav_path.stat().st_size
+        s["lossless_wav"] = lossless_name
+        s["lossless_wav_bytes"] = ((AUDIO_DIR / lossless_name).stat().st_size
+                                   if lossless_name else 0)
         s["duration_s"] = duration
     # sidecar-метаданные: последняя запись открывается и после перезапуска сервиса
     try:
-        meta = {k: v for k, v in s.items() if k not in ("pcm_path", "rate_warned")}
+        meta = {k: v for k, v in s.items()
+                if k not in ("pcm_path", "lossless_pcm_path", "rate_warned")}
         meta["active"] = False
         (AUDIO_DIR / (str(s["id"]) + ".json")).write_text(
             json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -531,9 +603,12 @@ def _restore_last_session() -> None:
             "stopped": meta.get("stopped", p.stat().st_mtime),
             "rate_hz": rate,
             "pcm_path": "",
+            "lossless_pcm_path": "",
             "wav": p.name,
             "wav_url": f"/api/audio/{p.name}",
             "wav_bytes": p.stat().st_size,
+            "lossless_wav": None,
+            "lossless_wav_bytes": 0,
             "samples": frames,
             "chunks": 0,
             "gaps": [],
@@ -556,6 +631,10 @@ def _restore_last_session() -> None:
                   "wav_bytes": p.stat().st_size, "samples": frames})
         if rate > 0:
             s["duration_s"] = frames / rate
+        ll = s.get("lossless_wav")
+        if ll and not (AUDIO_DIR / str(ll)).is_file():
+            s["lossless_wav"] = None
+            s["lossless_wav_bytes"] = 0
         with S.lock:
             if S.session is None:
                 S.session = s
@@ -563,8 +642,10 @@ def _restore_last_session() -> None:
         pass
 
 
-def session_public(max_points: int = 300000) -> dict:
+def session_public(max_points: int | None = None) -> dict:
     """Обзор последней записи для графика/навигации."""
+    if max_points is None:
+        max_points = _ui_points("session_points", 500000)
     with S.lock:
         s = dict(S.session) if S.session else None
     if not s or int(s.get("samples") or 0) <= 0:
@@ -618,6 +699,10 @@ def session_public(max_points: int = 300000) -> dict:
         "wav": s.get("wav"),
         "wav_url": s.get("wav_url"),
         "wav_bytes": s.get("wav_bytes"),
+        "lossless_wav": s.get("lossless_wav"),
+        "lossless_wav_url": (f"/api/audio/{s['lossless_wav']}"
+                             if s.get("lossless_wav") else None),
+        "lossless_wav_bytes": s.get("lossless_wav_bytes") or 0,
         "input": s.get("input"),
         "signals": s.get("signals"),
         "data_line": s.get("data_line"),
@@ -1056,9 +1141,11 @@ def _wave_points(x: np.ndarray, max_points: int = 4000) -> list[int]:
     return [int(v) for v in x[idx]]
 
 
-def _write_wav(samples: np.ndarray, rate: float) -> tuple[str, int]:
+def _write_wav(samples: np.ndarray, rate: float,
+               name: str | None = None) -> tuple[str, int]:
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-    name = datetime.now().strftime("i2s_%Y%m%d_%H%M%S_%f")[:-3] + ".wav"
+    if not name:
+        name = datetime.now().strftime("i2s_%Y%m%d_%H%M%S_%f")[:-3] + ".wav"
     path = AUDIO_DIR / name
     pcm = np.clip(samples, -32768, 32767).astype("<i2")
     with wave.open(str(path), "wb") as w:
@@ -1067,6 +1154,14 @@ def _write_wav(samples: np.ndarray, rate: float) -> tuple[str, int]:
         w.setframerate(int(round(rate)))
         w.writeframes(pcm.tobytes())
     return name, path.stat().st_size
+
+
+def _ui_points(key: str, default: int) -> int:
+    ui = CFG.get("ui") or {}
+    try:
+        return max(200, min(int(ui.get(key) or default), 2_000_000))
+    except (TypeError, ValueError):
+        return default
 
 
 def _read_wav_file(path: Path) -> tuple[np.ndarray, float]:
@@ -1108,6 +1203,75 @@ def _resolve_sr_file(raw: str) -> Path:
     return p
 
 
+def _sr_info(path: Path) -> dict:
+    """Метаданные/размеры .sr без распаковки всех отсчётов в каналы."""
+    with zipfile.ZipFile(path) as zf:
+        names = zf.namelist()
+        if "metadata" not in names:
+            raise ValueError("в .sr нет metadata")
+        meta_text = zf.read("metadata").decode("utf-8", "replace")
+        version = zf.read("version") if "version" in names else b"2"
+        cp = configparser.ConfigParser()
+        cp.read_string(meta_text)
+        dev: dict = {}
+        for sec in cp.sections():
+            if sec.lower().startswith("device"):
+                dev = dict(cp[sec])
+                break
+        if not dev:
+            raise ValueError("в metadata нет секции [device N]")
+        capturefile = dev.get("capturefile")
+        if not capturefile:
+            raise ValueError("в metadata нет capturefile")
+        unitsize = int(dev.get("unitsize") or 1)
+        if unitsize not in (1, 2, 4):
+            raise ValueError(f"неподдерживаемый unitsize={unitsize}")
+        parts = [n for n in names
+                 if re.fullmatch(re.escape(capturefile) + r"-\d+", n)]
+        parts.sort(key=lambda n: int(n.rsplit("-", 1)[1]))
+        if not parts:
+            raise ValueError(f"не найдены файлы данных {capturefile}-*")
+        n_bytes = sum(zf.getinfo(n).file_size for n in parts)
+    return {
+        "metadata": meta_text,
+        "version": version,
+        "capturefile": capturefile,
+        "unitsize": unitsize,
+        "parts": parts,
+        "samples": n_bytes // unitsize,
+        "rate": _parse_samplerate(dev.get("samplerate") or ""),
+    }
+
+
+def _slice_sr_file(src: Path, dst: Path, frac0: float, frac1: float) -> dict:
+    """Сохранить часть raw .sr по долям [frac0, frac1] от исходного файла.
+
+    Метаданные (samplerate, probes, unitsize) сохраняются; данные — исходные
+    слова без пересчёта/потерь. При полном покрытии файл копируется как есть.
+    """
+    info = _sr_info(src)
+    n = int(info["samples"])
+    if n <= 0:
+        raise ValueError("пустой raw .sr")
+    f0 = max(0.0, min(1.0, float(frac0)))
+    f1 = max(f0, min(1.0, float(frac1)))
+    full = f0 <= 0.0005 and f1 >= 0.9995
+    if full:
+        shutil.copy2(src, dst)
+        return {"trimmed": False, "samples": n, "samplerate_hz": info["rate"]}
+    i0 = max(0, min(n - 1, int(round(f0 * n))))
+    i1 = max(i0 + 1, min(n, int(round(f1 * n))))
+    with zipfile.ZipFile(src) as zf:
+        raw = b"".join(zf.read(p) for p in info["parts"])
+    words = raw[i0 * info["unitsize"]:i1 * info["unitsize"]]
+    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("version", info["version"])
+        zf.writestr("metadata", info["metadata"])
+        zf.writestr(f"{info['capturefile']}-1", words)
+    return {"trimmed": True, "samples": i1 - i0,
+            "samplerate_hz": info["rate"]}
+
+
 def _make_result(dec: dict, path: Path, parsed: dict, from_file: bool) -> dict:
     vals = dec["samples"].astype(np.float64)
     rate = float(dec["sample_rate"])
@@ -1124,9 +1288,12 @@ def _make_result(dec: dict, path: Path, parsed: dict, from_file: bool) -> dict:
     out = np.clip(audio_src * gain, -32768, 32767)
     clip_out = float((np.abs(audio_src * gain) >= 32767).mean() * 100.0) if vals.size else 0.0
     wav_name, wav_bytes = _write_wav(out, rate)
+    # lossless-копия: исходные декодированные отсчёты до gain/remove_dc/клиппинга
+    lossless_name, lossless_bytes = _write_wav(
+        vals.astype(np.int16), rate, name="lossless_" + wav_name)
 
     spec = _spectrum(centered, rate)
-    wave_pts = _wave_points(centered)
+    wave_pts = _wave_points(centered, _ui_points("latest_points", 4000))
     return {
         "ok": True,
         "id": int(time.time() * 1000),
@@ -1156,12 +1323,17 @@ def _make_result(dec: dict, path: Path, parsed: dict, from_file: bool) -> dict:
         "peak_hz": spec["peak_hz"],
         "ac": round(float(dec["ac"]), 3),
         "wave": wave_pts,
+        "downsampled": len(wave_pts) < int(centered.size),
         "spectrum": spec,
         "wav": wav_name,
         "wav_url": f"/api/audio/{wav_name}",
         "wav_bytes": wav_bytes,
+        "lossless_wav": lossless_name,
+        "lossless_wav_url": f"/api/audio/{lossless_name}",
+        "lossless_wav_bytes": lossless_bytes,
         # служебное: PCM для записи живой сессии; из ответа убирается в run_capture
         "_pcm": out.astype("<i2").tobytes(),
+        "_pcm_raw": vals.astype("<i2").tobytes(),
     }
 
 
@@ -1190,6 +1362,7 @@ def run_capture(file: str | None = None) -> dict:
             dec = decode_i2s(parsed["channels"], parsed["rate"], CFG)
             result = _make_result(dec, path, parsed, bool(file))
             pcm_bytes = result.pop("_pcm", b"")
+            pcm_raw = result.pop("_pcm_raw", b"")
             summary = {k: result[k] for k in (
                 "id", "ts", "source", "rate_hz", "slot_bits", "offset",
                 "channel", "frames", "duration_s", "rms", "peak", "dc",
@@ -1202,7 +1375,8 @@ def run_capture(file: str | None = None) -> dict:
                     S.live_chunks += 1
                 S.last_error = None
             if pcm_bytes and not file:
-                session_append(pcm_bytes, result, cap_end=cap_end_wall)
+                session_append(pcm_bytes, result, cap_end=cap_end_wall,
+                               pcm_raw_bytes=pcm_raw)
             console_add(
                 f"{source_note}: {result['frames']} отсч. @ "
                 f"{result['rate_hz']:.1f} Гц, слот {result['slot_bits']} бит, "
@@ -1347,6 +1521,9 @@ def api_config(body: dict = Body(default_factory=dict)):
         if "live_gap_ms" in body:
             CFG.setdefault("ui", {})["live_gap_ms"] = int(
                 max(20, min(int(body["live_gap_ms"]), 5000)))
+        for k in ("latest_points", "session_points"):
+            if k in body:
+                CFG.setdefault("ui", {})[k] = int(max(200, min(int(body[k]), 2_000_000)))
         if "auto" in body or "live" in body:
             en = bool(body.get("live", body.get("auto")))
             CFG.setdefault("ui", {})["auto"] = en
@@ -1410,16 +1587,27 @@ def api_session_alias():
 
 @app.post("/api/save/wav")
 def api_save_wav(body: dict = Body(default_factory=dict)):
-    """Сохранить выбранный участок WAV в data/saved (вне ротации)."""
+    """Сохранить выбранный участок WAV в data/saved (вне ротации).
+
+    Приоритет — lossless-копия исходных декодированных отсчётов (без
+    gain/remove_dc/клиппинга). Для старых записей без неё — обработанный WAV.
+    """
     source = str(body.get("source") or "latest")
+    lossless_used = False
     if source == "session":
         with S.lock:
             s = dict(S.session) if S.session else None
         if not s or int(s.get("samples") or 0) <= 0:
             return JSONResponse(status_code=400,
                                 content={"ok": False, "detail": "нет записи"})
-        samples = _read_session_samples(s)
-        rate = float(s.get("rate_hz") or 0.0)
+        ll = s.get("lossless_wav")
+        ll_path = (AUDIO_DIR / str(ll)) if ll else None
+        if ll_path and ll_path.is_file():
+            samples, rate = _read_wav_file(ll_path)
+            lossless_used = True
+        else:
+            samples = _read_session_samples(s)
+            rate = float(s.get("rate_hz") or 0.0)
         base = str(s.get("id") or "session")
     else:
         with S.lock:
@@ -1427,11 +1615,18 @@ def api_save_wav(body: dict = Body(default_factory=dict)):
         if not latest or not latest.get("wav"):
             return JSONResponse(status_code=400,
                                 content={"ok": False, "detail": "нет захвата"})
-        wav_path = AUDIO_DIR / str(latest["wav"])
-        if not wav_path.is_file():
-            return JSONResponse(status_code=404,
-                                content={"ok": False, "detail": "WAV не найден (удалён ротацией?)"})
-        samples, rate = _read_wav_file(wav_path)
+        ll = latest.get("lossless_wav")
+        ll_path = (AUDIO_DIR / str(ll)) if ll else None
+        if ll_path and ll_path.is_file():
+            samples, rate = _read_wav_file(ll_path)
+            lossless_used = True
+        else:
+            wav_path = AUDIO_DIR / str(latest["wav"])
+            if not wav_path.is_file():
+                return JSONResponse(status_code=404,
+                                    content={"ok": False,
+                                             "detail": "WAV не найден (удалён ротацией?)"})
+            samples, rate = _read_wav_file(wav_path)
         base = f"latest_{latest.get('id', 0)}"
     if samples.size == 0 or rate <= 0:
         return JSONResponse(status_code=400,
@@ -1451,16 +1646,24 @@ def api_save_wav(body: dict = Body(default_factory=dict)):
     i1 = int(round(end_s * rate))
     i0 = max(0, min(i0, samples.size - 1))
     i1 = max(i0 + 1, min(i1, samples.size))
-    out = _save_wav_copy(samples[i0:i1], rate,
-                         f"{base}_{int(round(start_s * 1000))}-{int(round(end_s * 1000))}ms")
-    console_add(f"сохранён WAV участка {start_s:.3f}–{end_s:.3f} с: {out['file']}")
-    return {"ok": True, **out, "source": source,
+    out = _save_wav_copy(
+        samples[i0:i1], rate,
+        f"{base}_{'lossless_' if lossless_used else ''}"
+        f"{int(round(start_s * 1000))}-{int(round(end_s * 1000))}ms")
+    console_add(f"сохранён WAV участка {start_s:.3f}–{end_s:.3f} с "
+                f"({'lossless' if lossless_used else 'обработанный'}): {out['file']}")
+    return {"ok": True, **out, "source": source, "lossless": lossless_used,
             "start_s": round(start_s, 4), "end_s": round(end_s, 4)}
 
 
 @app.post("/api/save/raw")
 def api_save_raw(body: dict = Body(default_factory=dict)):
-    """Сохранить raw .sr, попадающие в выбранный участок, в data/saved."""
+    """Сохранить raw .sr выбранного участка в data/saved.
+
+    Raw хранится чанками; если участок покрывает чанк не полностью, из .sr
+    вырезаются исходные слова (samplerate/probes не меняются). Полный чанк
+    копируется как есть. Никакого пересчёта/даунсэмплинга нет.
+    """
     source = str(body.get("source") or "latest")
     try:
         start_s = max(0.0, float(body.get("start_s") or 0.0))
@@ -1482,11 +1685,21 @@ def api_save_raw(body: dict = Body(default_factory=dict)):
                 continue
             a = float(rf.get("at_s") or 0.0)
             d = float(rf.get("duration_s") or 0.0)
-            if end_s is not None and not (a < end_s and a + d > start_s):
+            if d <= 0 or a + d <= start_s:
+                continue
+            if end_s is not None and not (a < end_s):
+                continue
+            sel_a = max(start_s, a)
+            sel_b = min(a + d, end_s if end_s is not None else a + d)
+            if sel_b <= sel_a:
                 continue
             f = Path(str(rf.get("file") or ""))
             if f.is_file():
-                items.append((f, {"at_s": a, "duration_s": d}))
+                items.append((f, {
+                    "at_s": round(sel_a, 4),
+                    "duration_s": round(sel_b - sel_a, 4),
+                    "_frac": ((sel_a - a) / d, (sel_b - a) / d),
+                }))
         if not items:
             return JSONResponse(status_code=404,
                                 content={"ok": False,
@@ -1502,27 +1715,62 @@ def api_save_raw(body: dict = Body(default_factory=dict)):
             return JSONResponse(status_code=404,
                                 content={"ok": False,
                                          "detail": "raw-файл не найден (удалён ротацией?)"})
-        items = [(f, {"at_s": 0.0, "duration_s": float(latest.get("duration_s") or 0.0)})]
+        d = float(latest.get("duration_s") or 0.0)
+        if d <= 0:
+            sel_a, sel_b = 0.0, 0.0
+        else:
+            sel_a = max(0.0, min(start_s, d))
+            sel_b = min(d, end_s if end_s is not None else d)
+        if sel_b <= sel_a:
+            return JSONResponse(status_code=400,
+                                content={"ok": False, "detail": "пустой выбранный участок"})
+        items = [(f, {
+            "at_s": round(sel_a, 4),
+            "duration_s": round(sel_b - sel_a, 4),
+            "_frac": ((sel_a / d) if d > 0 else 0.0,
+                      (sel_b / d) if d > 0 else 1.0),
+        })]
         base = f"latest_{latest.get('id', 0)}"
     SAVED_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
     out_files = []
-    for f, meta in items:
+    trimmed_count = 0
+    for idx, (f, meta) in enumerate(items):
+        frac0, frac1 = meta.pop("_frac")
+        save_a = float(meta["at_s"])
+        save_b = save_a + float(meta["duration_s"])
+        full = frac0 <= 0.0005 and frac1 >= 0.9995
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", f.name)
-        name = f"raw_{base}_{stamp}_{safe}"
+        if full:
+            name = f"raw_{base}_{stamp}_{safe}"
+        else:
+            name = (f"raw_{base}_{stamp}_"
+                    f"{int(round(save_a * 1000))}-"
+                    f"{int(round(save_b * 1000))}ms.sr")
         dst = SAVED_DIR / name
+        if dst.exists():
+            name = f"{dst.stem}_{idx}{dst.suffix}"
+            dst = SAVED_DIR / name
         try:
-            shutil.copy2(f, dst)
-        except OSError as e:  # noqa: BLE001
+            info = _slice_sr_file(f, dst, frac0, frac1)
+        except Exception as e:  # noqa: BLE001
             console_add(f"raw не сохранён {f.name}: {e}", "error")
             continue
-        out_files.append({"file": name, "url": f"/api/saved/{name}",
-                          "bytes": dst.stat().st_size, "source_file": str(f),
-                          **meta})
+        if info.get("trimmed"):
+            trimmed_count += 1
+        out_files.append({
+            "file": name, "url": f"/api/saved/{name}",
+            "bytes": dst.stat().st_size, "source_file": str(f),
+            "at_s": meta["at_s"], "duration_s": meta["duration_s"],
+            "trimmed": bool(info.get("trimmed")),
+            "samplerate_hz": info.get("samplerate_hz"),
+            "samples": info.get("samples"),
+        })
     if not out_files:
         return JSONResponse(status_code=500,
-                            content={"ok": False, "detail": "не удалось скопировать raw"})
-    console_add(f"сохранено raw-файлов: {len(out_files)} ({base})")
+                            content={"ok": False, "detail": "не удалось сохранить raw"})
+    console_add(f"сохранено raw-файлов: {len(out_files)} ({base}, "
+                f"обрезано: {trimmed_count})")
     return {"ok": True, "source": source, "files": out_files}
 
 

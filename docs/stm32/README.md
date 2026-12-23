@@ -26,6 +26,10 @@
 - [12_crackle_amp_shutdown.md](12_crackle_amp_shutdown.md) — треск при
   простое: NS4150B был включён; запись/спектр 65.4 Гц, выключение усилителя
   без активного вывода.
+- [27_es8311_adc_vs_inmp441_sine.md](27_es8311_adc_vs_inmp441_sine.md) —
+  сравнение ES8311 ADC (D6) и INMP441 (D8) на синусе 1 кГц с ESP32:
+  при PGA/ADC 0/0 дБ сигнал ES8311 на уровне 1 LSB, при 18/24 дБ — чистый
+  синус, сравнимый с INMP441.
 - [26_es8311_adc_experiment_summary.md](26_es8311_adc_experiment_summary.md) —
   итог эксперимента ES8311 ADC; решение: прошивку оставить, микрофон INMP441,
   gain 64.

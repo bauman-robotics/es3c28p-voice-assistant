@@ -200,6 +200,63 @@ async function loadSession(quiet) {
   }
 }
 
+function currentSelection() {
+  const d = graphData();
+  if (!d || !d.wave || d.wave.length < 2) return null;
+  const isSession = !!(sessionView && (d === sessionView ||
+    (frozen && frozenData === sessionView)));
+  const n = d.wave.length;
+  let i0 = 0, i1 = n - 1;
+  if (zoom) {
+    i0 = Math.max(0, Math.min(n - 1, zoom.i0));
+    i1 = Math.max(0, Math.min(n - 1, zoom.i1));
+  }
+  if (i1 < i0) { i0 = 0; i1 = n - 1; }
+  const dur = Number(d.duration_s) || 0;
+  return {
+    source: isSession ? 'session' : 'latest',
+    start_s: dur * i0 / (n - 1),
+    end_s: dur * i1 / (n - 1)
+  };
+}
+function showSavedInfo(prefix, files) {
+  const box = el('savedInfo');
+  if (!box) return;
+  const list = files || [];
+  const links = list.map(f =>
+    '<a href="' + esc(f.url) + '" download="' + esc(f.file || '') + '">' +
+    esc(f.file || 'файл') + '</a>').join(' · ');
+  box.innerHTML = esc(prefix) + ': ' + links;
+}
+async function saveWav() {
+  const sel = currentSelection();
+  if (!sel) { showErr('нечего сохранять'); return; }
+  try {
+    const r = await j('/api/save/wav', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(sel)});
+    if (r.ok) {
+      showSavedInfo('WAV сохранён в data/saved', [r]);
+      flashMeta('WAV: ' + r.file);
+    } else {
+      showErr('сохранить WAV: ' + (r.detail || 'ошибка'));
+    }
+  } catch (e) { showErr('сохранить WAV: нет связи с сервисом'); }
+}
+async function saveRaw() {
+  const sel = currentSelection();
+  if (!sel) { showErr('нечего сохранять'); return; }
+  try {
+    const r = await j('/api/save/raw', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(sel)});
+    if (r.ok) {
+      showSavedInfo('raw сохранены в data/saved (' + r.files.length + ')', r.files);
+      flashMeta('raw: сохранено файлов ' + r.files.length);
+    } else {
+      showErr('сохранить raw: ' + (r.detail || 'ошибка'));
+    }
+  } catch (e) { showErr('сохранить raw: нет связи с сервисом'); }
+}
+
 /* выбор ширины окна просмотра (мс) и горизонтальная прокрутка окна */
 function setWindowWidth(val) {
   if (val === 'custom') return;   // текущее выделение мышью — не трогаем

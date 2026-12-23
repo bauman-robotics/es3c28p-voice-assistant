@@ -1372,7 +1372,12 @@ def logic_capture_saleae(body: dict) -> dict:
     samples = int(body.get("samples") or 4000)
     channels = str(body.get("channels") or "4,5,9")
     LOGIC_DIR.mkdir(parents=True, exist_ok=True)
-    path = LOGIC_DIR / time.strftime("i2s_%Y%m%d_%H%M%S.sr")
+    stamp = time.strftime("i2s_%Y%m%d_%H%M%S")
+    path = LOGIC_DIR / f"{stamp}.sr"
+    n = 1
+    while path.exists():                      # два захвата в одну секунду не затирают друг друга
+        path = LOGIC_DIR / f"{stamp}_{n}.sr"
+        n += 1
     env = os.environ.copy()
     if SIGROK_FIRMWARE_DIR.is_dir():
         env["SIGROK_FIRMWARE_DIR"] = str(SIGROK_FIRMWARE_DIR)
@@ -1380,8 +1385,9 @@ def logic_capture_saleae(body: dict) -> dict:
            "-c", f"samplerate={rate}", "-C", channels,
            "--samples", str(samples), "-O", "srzip", "-o", str(path)]
     try:
+        # длинные окна (до 20 с) пишутся дольше: 60 с + само окно
         r = subprocess.run(cmd, capture_output=True, text=True, env=env,
-                           timeout=60)
+                           timeout=max(60.0, samples / max(rate, 1) + 60.0))
     except Exception as e:                             # noqa: BLE001
         return {"ok": False, "detail": str(e)}
     return {"ok": r.returncode == 0 and path.is_file(),

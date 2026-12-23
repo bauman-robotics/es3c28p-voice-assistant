@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import shutil
 import threading
 import time
 import wave
@@ -46,6 +47,8 @@ ROOT = HERE.parent
 CONFIG_FILE = Path(os.environ.get("I2S_AUDIO_CONFIG") or (HERE / "config.yaml"))
 DATA_DIR = HERE / "data"
 AUDIO_DIR = DATA_DIR / "audio"
+SAVED_DIR = DATA_DIR / "saved"
+LOGIC_DIR = ROOT / "data" / "logic"
 LOG_DIR = HERE / "logs"
 VERSION = "1.0.0"
 PORT_DEFAULT = int(os.environ.get("I2S_AUDIO_PORT", "8096"))
@@ -64,7 +67,13 @@ DEFAULT_CFG = {
     },
     "audio": {"gain": 1.0, "remove_dc": True},
     "ui": {"auto": False, "poll_ms": 700, "live_gap_ms": 80, "history": 30},
-    "logs": {"keep": 30},
+    "logs": {
+        "keep": 10,        # последние записи сессий (session_*.wav + .json)
+        "days": 3.0,       # как в референсе: не старше N суток (0 = без ограничения)
+        "max_mb": 1000.0,  # общий лимит размера WAV/JSON/raw, МБ (0 = без лимита)
+        "raw_keep": 10,    # последних raw .sr в data/logic
+        "chunk_keep": 30,  # последних чанковых i2s_*.wav
+    },
 }
 
 CONFIG_HEADER = """# Настройки окна визуализации I2S (03_gui-i2s_audio/app.py).
@@ -82,6 +91,7 @@ CONFIG_HEADER = """# Настройки окна визуализации I2S (0
 CFG: dict = {}
 CONSOLE: deque = deque(maxlen=300)
 CHAN_RE = re.compile(r"^[A-Za-z0-9_.-]+\.wav$")
+SAVED_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(wav|sr|srzip)$")
 
 
 # --------------------------------------------------------------------------- #
@@ -193,6 +203,7 @@ def session_start() -> None:
             "chunks": 0,
             "gaps": [],
             "last_cap_end": 0.0,
+            "raw_files": [],
             "input": "",
             "signals": {},
             "data_line": 0,
@@ -235,14 +246,14 @@ def session_append(pcm_bytes: bytes, result: dict, cap_end: float | None = None)
         # cap_end - duration нового чанка = оценка начала его записи в wall-clock
         cap_end = float(cap_end) if cap_end else time.time()
         dur = float(result.get("duration_s") or 0.0)
+        rate_for_pos = float(s.get("rate_hz") or rate or 0.0)
+        chunk_at_s = (int(s.get("samples") or 0) / rate_for_pos) if rate_for_pos else 0.0
         prev_end = float(s.get("last_cap_end") or 0.0)
         if prev_end > 0 and dur > 0:
             gap = cap_end - dur - prev_end
             if gap > 0.01:
-                rate_for_pos = float(s.get("rate_hz") or rate or 0.0)
-                at_s = (int(s.get("samples") or 0) / rate_for_pos) if rate_for_pos else 0.0
                 s.setdefault("gaps", []).append({
-                    "at_s": round(at_s, 4),
+                    "at_s": round(chunk_at_s, 4),
                     "gap_s": round(gap, 4),
                 })
         s["last_cap_end"] = cap_end
@@ -257,6 +268,14 @@ def session_append(pcm_bytes: bytes, result: dict, cap_end: float | None = None)
         except Exception as e:  # noqa: BLE001
             console_add(f"запись: ошибка записи PCM: {e}", "error")
             return
+        raw_file = result.get("file")
+        if raw_file:
+            s.setdefault("raw_files", []).append({
+                "file": str(raw_file),
+                "name": Path(str(raw_file)).name,
+                "at_s": round(chunk_at_s, 4),
+                "duration_s": round(dur, 4),
+            })
 
 
 def _read_session_samples(s: dict) -> np.ndarray:
@@ -281,13 +300,128 @@ def _read_session_samples(s: dict) -> np.ndarray:
     return np.array([], dtype=np.int16)
 
 
-def _prune_sessions(keep: int = 10) -> None:
+def _log_cfg() -> dict:
+    c = CFG.get("logs") or {}
+    def as_int(key: str, default: int) -> int:
+        try:
+            return max(1, int(c.get(key) or default))
+        except (TypeError, ValueError):
+            return default
+    def as_float(key: str, default: float) -> float:
+        try:
+            return max(0.0, float(c.get(key) if c.get(key) is not None else default))
+        except (TypeError, ValueError):
+            return default
+    return {
+        "keep": as_int("keep", 10),
+        "days": as_float("days", 3.0),
+        "max_mb": as_float("max_mb", 1000.0),
+        "raw_keep": as_int("raw_keep", 10),
+        "chunk_keep": as_int("chunk_keep", as_int("keep", 30)),
+    }
+
+
+def rotate_storage() -> None:
+    """Циклический буфер записей: последние N сессий/чанков/raw и лимит размера.
+
+    Настройки — в config.yaml -> logs.{keep,days,max_mb,raw_keep,chunk_keep}.
+    Не трогает data/saved (сохранённое кнопками), активную сессию и последний
+    текущий raw/wav (их можно сохранить до следующей ротации).
+    """
     try:
-        files = sorted(AUDIO_DIR.glob("session_*.wav"),
-                       key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in files[keep:]:
-            old.unlink(missing_ok=True)
-            old.with_suffix(".json").unlink(missing_ok=True)
+        AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    c = _log_cfg()
+    now = time.time()
+    keep, days = c["keep"], c["days"]
+    max_bytes = int(c["max_mb"] * 1024 * 1024) if c["max_mb"] > 0 else 0
+    raw_keep, chunk_keep = c["raw_keep"], c["chunk_keep"]
+
+    def too_old(p: Path) -> bool:
+        if days <= 0:
+            return False
+        try:
+            return (now - p.stat().st_mtime) > days * 86400.0
+        except OSError:
+            return True
+
+    protected: set[Path] = set()
+    with S.lock:
+        s = S.session
+        if s:
+            for rf in s.get("raw_files") or []:
+                f = rf.get("file") if isinstance(rf, dict) else None
+                if f:
+                    protected.add(Path(str(f)).resolve())
+            if s.get("wav"):
+                protected.add((AUDIO_DIR / str(s["wav"])).resolve())
+            if s.get("pcm_path"):
+                protected.add(Path(str(s["pcm_path"])).resolve())
+        if S.latest:
+            if S.latest.get("file"):
+                protected.add(Path(str(S.latest["file"])).resolve())
+            if S.latest.get("wav"):
+                protected.add((AUDIO_DIR / str(S.latest["wav"])).resolve())
+
+    def unlink(p: Path) -> None:
+        try:
+            if p.is_file() and p.resolve() not in protected:
+                p.unlink()
+        except OSError:
+            pass
+
+    try:
+        # сессии: последние keep и не старше days
+        sessions = sorted(AUDIO_DIR.glob("session_*.wav"),
+                          key=lambda p: p.stat().st_mtime, reverse=True)
+        for i, p in enumerate(sessions):
+            if i >= keep or too_old(p):
+                if p.resolve() in protected:
+                    continue
+                p.unlink(missing_ok=True)
+                p.with_suffix(".json").unlink(missing_ok=True)
+        for j in AUDIO_DIR.glob("session_*.json"):
+            if not j.with_suffix(".wav").is_file():
+                unlink(j)
+        # чанковые WAV
+        chunks = sorted(AUDIO_DIR.glob("i2s_*.wav"),
+                        key=lambda p: p.stat().st_mtime, reverse=True)
+        for i, p in enumerate(chunks):
+            if i >= chunk_keep or too_old(p):
+                unlink(p)
+        # сырые .sr из проекта (создаются супервизором для каждого захвата)
+        raw = []
+        if LOGIC_DIR.is_dir():
+            raw = sorted(LOGIC_DIR.glob("i2s_*.sr"),
+                         key=lambda p: p.stat().st_mtime, reverse=True)
+        for i, p in enumerate(raw):
+            if i >= raw_keep or too_old(p):
+                unlink(p)
+        # максимальный общий размер записей + raw
+        if max_bytes > 0:
+            files: list[tuple[float, Path, int]] = []
+            for p in list(AUDIO_DIR.glob("*")) + raw:
+                try:
+                    if p.is_file():
+                        st = p.stat()
+                        files.append((st.st_mtime, p, st.st_size))
+                except OSError:
+                    continue
+            total = sum(size for _, _, size in files)
+            files.sort(key=lambda x: x[0])          # сначала самые старые
+            for _, p, size in files:
+                if total <= max_bytes:
+                    break
+                if p.resolve() in protected:
+                    continue
+                try:
+                    p.unlink()
+                    total -= size
+                    if p.suffix == ".wav" and p.name.startswith("session_"):
+                        p.with_suffix(".json").unlink(missing_ok=True)
+                except OSError:
+                    pass
     except Exception:
         pass
 
@@ -345,7 +479,7 @@ def session_finish() -> None:
             json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     except Exception:
         pass
-    _prune_sessions()
+    rotate_storage()
     console_add(
         f"живой захват: запись {duration:.1f} с, {samples} отсч., "
         f"{s.get('chunks')} кадров, {wav_name}")
@@ -404,6 +538,7 @@ def _restore_last_session() -> None:
             "chunks": 0,
             "gaps": [],
             "last_cap_end": 0.0,
+            "raw_files": [],
             "input": "",
             "signals": {},
             "data_line": 0,
@@ -594,10 +729,27 @@ def signal_channels(cfg: dict | None = None) -> list[int]:
     return out
 
 
+def decode_channels(cfg: dict | None = None) -> set[int]:
+    """Номера линий, нужных декодеру (bclk/ws/выбранная линия данных)."""
+    a = (cfg or CFG).get("analyzer") or {}
+    sig = a.get("signals") or {}
+    inp = str(a.get("input") or "sd")
+    keys = ["bclk", "ws", "sd_tx" if inp == "sd_tx" else "sd"]
+    out: set[int] = set()
+    for k in keys:
+        try:
+            n = _chan_num(sig.get(k))
+        except Exception:  # noqa: BLE001
+            n = None
+        if n is not None:
+            out.add(n)
+    return out
+
+
 def capture_via_supervisor() -> dict:
     a = CFG.get("analyzer") or {}
     rate = int(a.get("samplerate") or 8_000_000)
-    dur = max(0.01, min(float(a.get("duration_s") or 0.1), 1.0))
+    dur = max(0.01, min(float(a.get("duration_s") or 0.1), 20.0))
     samples = int(round(rate * dur))
     channels = signal_channels()
     if len(channels) < 3:
@@ -608,7 +760,7 @@ def capture_via_supervisor() -> dict:
     try:
         with S.capture_lock:
             d = _http_json(sup_url() + "/api/logic/capture_saleae", "POST", body,
-                           timeout=max(30.0, dur + 30.0))
+                           timeout=max(90.0, dur * 2.0 + 60.0))
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
                 "detail": f"супервизор {sup_url()} недоступен: {e}",
@@ -637,8 +789,12 @@ def _parse_samplerate(text: str) -> float:
     return val * mult
 
 
-def load_sr(path: Path) -> dict:
-    """Прочитать sigrok .sr (zip): metadata + сэмплы -> биты по каналам."""
+def load_sr(path: Path, want: set[int] | None = None) -> dict:
+    """Прочитать sigrok .sr (zip): metadata + сэмплы -> биты по каналам.
+
+    want — какие номера каналов нужны (остальные не распаковываем в массивы:
+    для длинных 20-секундных захватов это экономит сотни МБ памяти).
+    """
     with zipfile.ZipFile(path) as zf:
         names = zf.namelist()
         if "metadata" not in names:
@@ -667,6 +823,7 @@ def load_sr(path: Path) -> dict:
         raw = b"".join(zf.read(n) for n in parts)
         dtype = {1: "<u1", 2: "<u2", 4: "<u4"}[unitsize]
         words = np.frombuffer(raw, dtype=dtype)
+        n_samples = int(words.size)
         probe_map: dict[int, str] = {}
         for k, v in dev.items():
             m = re.fullmatch(r"probe(\d+)", k)
@@ -680,12 +837,15 @@ def load_sr(path: Path) -> dict:
                 key = int(cname)
             except ValueError:
                 key = cname  # type: ignore[assignment]
+            if want is not None and key not in want:
+                continue
             channels[key] = ((words >> (probe - 1)) & 1).astype(np.uint8)
+        del words, raw
         rate = _parse_samplerate(dev.get("samplerate") or "")
         if rate <= 0:
             raise ValueError("в metadata не указана samplerate")
         return {"rate": rate, "channels": channels, "metadata": meta_text,
-                "samples": int(words.size)}
+                "samples": n_samples}
 
 
 def _rising(sig: np.ndarray) -> np.ndarray:
@@ -759,10 +919,11 @@ def decode_i2s(channels: dict, sr: float, cfg: dict) -> dict:
     if slot_bits < 8:
         raise ValueError(f"подозрительно мало BCLK на кадр: {full_bits}")
     # кадры с типовым числом тактов (крайние неполные пропускаем)
-    frames = [(int(pos[k]), int(pos[k + 1]))
-              for k in range(counts.size) if int(counts[k]) == full_bits]
-    if len(frames) < 4:
-        raise ValueError(f"полных кадров мало: {len(frames)} "
+    mask = (counts == full_bits)
+    frame_starts = pos[:-1][mask].astype(np.int64)
+    n_frames = int(frame_starts.size)
+    if n_frames < 4:
+        raise ValueError(f"полных кадров мало: {n_frames} "
                          f"(BCLK/кадр={full_bits})")
     period = float(np.median(np.diff(starts)))
     if period <= 0:
@@ -780,20 +941,23 @@ def decode_i2s(channels: dict, sr: float, cfg: dict) -> dict:
     ch_names = (["left"] if requested_ch == "left" else
                 ["right"] if requested_ch == "right" else ["left", "right"])
 
+    bit_idx = np.arange(16, dtype=np.int64)[None, :]
+    weights = (1 << np.arange(15, -1, -1)).astype(np.int32)
+
     def extract(base: int, off: int, nbits: int = 16) -> np.ndarray:
-        vals = np.empty(len(frames), dtype=np.int32)
-        for i, (i0, _i1) in enumerate(frames):
-            idx = i0 + base + off
-            if idx < 0 or idx + nbits > rise_b.size:
-                vals[i] = 0
-                continue
-            v = 0
-            for e in rise_b[idx:idx + nbits]:
-                v = (v << 1) | int(data[e])
-            if v & (1 << (nbits - 1)):
-                v -= 1 << nbits
-            vals[i] = v
-        return vals
+        """Биты кадров -> int16; векторно (длинные 20-с захваты без Python-циклов)."""
+        starts_i = frame_starts + (base + off)
+        valid = (starts_i >= 0) & (starts_i + nbits <= rise_b.size)
+        out = np.zeros(n_frames, dtype=np.int32)
+        if np.any(valid):
+            # глобальные индексы в rise_b: (N, 16), затем сами уровни data
+            idx = starts_i[valid][:, None] + np.arange(nbits, dtype=np.int64)[None, :]
+            bits = data[rise_b[idx]].astype(np.int32)
+            vals = (bits * weights[:nbits]).sum(axis=1, dtype=np.int32)
+            vals = np.where(vals >= (1 << (nbits - 1)),
+                            vals - (1 << nbits), vals).astype(np.int32)
+            out[valid] = vals
+        return out
 
     results: dict[str, dict] = {}
     for cname in ch_names:
@@ -905,15 +1069,26 @@ def _write_wav(samples: np.ndarray, rate: float) -> tuple[str, int]:
     return name, path.stat().st_size
 
 
-def _prune_audio() -> None:
-    try:
-        keep = max(1, int((CFG.get("logs") or {}).get("keep") or 30))
-        files = sorted(AUDIO_DIR.glob("i2s_*.wav"),
-                       key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in files[keep:]:
-            old.unlink(missing_ok=True)
-    except Exception:
-        pass
+def _read_wav_file(path: Path) -> tuple[np.ndarray, float]:
+    with wave.open(str(path), "rb") as w:
+        rate = float(w.getframerate())
+        raw = w.readframes(w.getnframes())
+    return np.frombuffer(raw, dtype="<i2").astype(np.int16), rate
+
+
+def _save_wav_copy(samples: np.ndarray, rate: float, prefix: str) -> dict:
+    SAVED_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+    safe_prefix = re.sub(r"[^A-Za-z0-9_.-]+", "_", prefix)[:80]
+    name = f"wav_{safe_prefix}_{stamp}.wav"
+    path = SAVED_DIR / name
+    pcm = np.clip(samples, -32768, 32767).astype("<i2")
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(int(round(rate)))
+        w.writeframes(pcm.tobytes())
+    return {"file": name, "url": f"/api/saved/{name}", "bytes": path.stat().st_size}
 
 
 def _resolve_sr_file(raw: str) -> Path:
@@ -949,7 +1124,6 @@ def _make_result(dec: dict, path: Path, parsed: dict, from_file: bool) -> dict:
     out = np.clip(audio_src * gain, -32768, 32767)
     clip_out = float((np.abs(audio_src * gain) >= 32767).mean() * 100.0) if vals.size else 0.0
     wav_name, wav_bytes = _write_wav(out, rate)
-    _prune_audio()
 
     spec = _spectrum(centered, rate)
     wave_pts = _wave_points(centered)
@@ -1012,7 +1186,7 @@ def run_capture(file: str | None = None) -> dict:
                 if not path.is_file():
                     raise RuntimeError(f"супервизор не сохранил файл: {path}")
                 source_note = f"захват {path.name}"
-            parsed = load_sr(path)
+            parsed = load_sr(path, want=decode_channels())
             dec = decode_i2s(parsed["channels"], parsed["rate"], CFG)
             result = _make_result(dec, path, parsed, bool(file))
             pcm_bytes = result.pop("_pcm", b"")
@@ -1034,6 +1208,7 @@ def run_capture(file: str | None = None) -> dict:
                 f"{result['rate_hz']:.1f} Гц, слот {result['slot_bits']} бит, "
                 f"сдвиг {result['offset']}, {result['channel_used']} канал, "
                 f"RMS {result['rms']}, пик {result['peak_hz']} Гц")
+            rotate_storage()
             return {"ok": True, "latest": result}
         except Exception as e:  # noqa: BLE001
             msg = str(e)
@@ -1149,7 +1324,7 @@ def api_config(body: dict = Body(default_factory=dict)):
         if "samplerate" in body:
             a["samplerate"] = int(max(1_000_000, min(int(body["samplerate"]), 16_000_000)))
         if "duration_s" in body:
-            a["duration_s"] = round(max(0.01, min(float(body["duration_s"]), 1.0)), 3)
+            a["duration_s"] = round(max(0.01, min(float(body["duration_s"]), 20.0)), 3)
         if "ws_left_level" in body:
             a["ws_left_level"] = 1 if int(body["ws_left_level"]) else 0
         if "signals" in body and isinstance(body["signals"], dict):
@@ -1176,6 +1351,15 @@ def api_config(body: dict = Body(default_factory=dict)):
             en = bool(body.get("live", body.get("auto")))
             CFG.setdefault("ui", {})["auto"] = en
             set_live(en)
+        if "logs" in body and isinstance(body["logs"], dict):
+            lg = CFG.setdefault("logs", {})
+            for k in ("keep", "raw_keep", "chunk_keep"):
+                if k in body["logs"]:
+                    lg[k] = max(1, min(int(body["logs"][k]), 10000))
+            for k in ("days", "max_mb"):
+                if k in body["logs"]:
+                    lg[k] = max(0.0, min(float(body["logs"][k]), 1_000_000.0))
+            rotate_storage()
         config_save()
         return {"ok": True, "config": CFG}
     except Exception as e:  # noqa: BLE001
@@ -1187,6 +1371,7 @@ def api_config(body: dict = Body(default_factory=dict)):
 def api_config_reload():
     # живой захват — рантайм-режим: перечитывание YAML его не останавливает
     config_load()
+    rotate_storage()
     return {"ok": True, "config": CFG}
 
 
@@ -1221,6 +1406,136 @@ def api_session_latest():
 @app.get("/api/session")
 def api_session_alias():
     return session_public()
+
+
+@app.post("/api/save/wav")
+def api_save_wav(body: dict = Body(default_factory=dict)):
+    """Сохранить выбранный участок WAV в data/saved (вне ротации)."""
+    source = str(body.get("source") or "latest")
+    if source == "session":
+        with S.lock:
+            s = dict(S.session) if S.session else None
+        if not s or int(s.get("samples") or 0) <= 0:
+            return JSONResponse(status_code=400,
+                                content={"ok": False, "detail": "нет записи"})
+        samples = _read_session_samples(s)
+        rate = float(s.get("rate_hz") or 0.0)
+        base = str(s.get("id") or "session")
+    else:
+        with S.lock:
+            latest = dict(S.latest) if S.latest else None
+        if not latest or not latest.get("wav"):
+            return JSONResponse(status_code=400,
+                                content={"ok": False, "detail": "нет захвата"})
+        wav_path = AUDIO_DIR / str(latest["wav"])
+        if not wav_path.is_file():
+            return JSONResponse(status_code=404,
+                                content={"ok": False, "detail": "WAV не найден (удалён ротацией?)"})
+        samples, rate = _read_wav_file(wav_path)
+        base = f"latest_{latest.get('id', 0)}"
+    if samples.size == 0 or rate <= 0:
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "detail": "пустой WAV"})
+    duration = samples.size / rate
+    try:
+        start_s = max(0.0, min(float(body.get("start_s") or 0.0), duration))
+        end_s = duration if body.get("end_s") is None else float(body.get("end_s"))
+        end_s = max(0.0, min(end_s, duration))
+    except (TypeError, ValueError):
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "detail": "плохие start_s/end_s"})
+    if end_s <= start_s + 1e-9:
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "detail": "пустой выбранный участок"})
+    i0 = int(round(start_s * rate))
+    i1 = int(round(end_s * rate))
+    i0 = max(0, min(i0, samples.size - 1))
+    i1 = max(i0 + 1, min(i1, samples.size))
+    out = _save_wav_copy(samples[i0:i1], rate,
+                         f"{base}_{int(round(start_s * 1000))}-{int(round(end_s * 1000))}ms")
+    console_add(f"сохранён WAV участка {start_s:.3f}–{end_s:.3f} с: {out['file']}")
+    return {"ok": True, **out, "source": source,
+            "start_s": round(start_s, 4), "end_s": round(end_s, 4)}
+
+
+@app.post("/api/save/raw")
+def api_save_raw(body: dict = Body(default_factory=dict)):
+    """Сохранить raw .sr, попадающие в выбранный участок, в data/saved."""
+    source = str(body.get("source") or "latest")
+    try:
+        start_s = max(0.0, float(body.get("start_s") or 0.0))
+        end_s = None if body.get("end_s") is None else float(body.get("end_s"))
+    except (TypeError, ValueError):
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "detail": "плохие start_s/end_s"})
+    items: list[tuple[Path, dict]] = []
+    base = "latest"
+    if source == "session":
+        with S.lock:
+            s = dict(S.session) if S.session else None
+        if not s:
+            return JSONResponse(status_code=400,
+                                content={"ok": False, "detail": "нет записи"})
+        base = str(s.get("id") or "session")
+        for rf in s.get("raw_files") or []:
+            if not isinstance(rf, dict):
+                continue
+            a = float(rf.get("at_s") or 0.0)
+            d = float(rf.get("duration_s") or 0.0)
+            if end_s is not None and not (a < end_s and a + d > start_s):
+                continue
+            f = Path(str(rf.get("file") or ""))
+            if f.is_file():
+                items.append((f, {"at_s": a, "duration_s": d}))
+        if not items:
+            return JSONResponse(status_code=404,
+                                content={"ok": False,
+                                         "detail": "raw-файлов для участка нет (удалены ротацией?)"})
+    else:
+        with S.lock:
+            latest = dict(S.latest) if S.latest else None
+        if not latest or not latest.get("file"):
+            return JSONResponse(status_code=400,
+                                content={"ok": False, "detail": "нет захвата"})
+        f = Path(str(latest["file"]))
+        if not f.is_file():
+            return JSONResponse(status_code=404,
+                                content={"ok": False,
+                                         "detail": "raw-файл не найден (удалён ротацией?)"})
+        items = [(f, {"at_s": 0.0, "duration_s": float(latest.get("duration_s") or 0.0)})]
+        base = f"latest_{latest.get('id', 0)}"
+    SAVED_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+    out_files = []
+    for f, meta in items:
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", f.name)
+        name = f"raw_{base}_{stamp}_{safe}"
+        dst = SAVED_DIR / name
+        try:
+            shutil.copy2(f, dst)
+        except OSError as e:  # noqa: BLE001
+            console_add(f"raw не сохранён {f.name}: {e}", "error")
+            continue
+        out_files.append({"file": name, "url": f"/api/saved/{name}",
+                          "bytes": dst.stat().st_size, "source_file": str(f),
+                          **meta})
+    if not out_files:
+        return JSONResponse(status_code=500,
+                            content={"ok": False, "detail": "не удалось скопировать raw"})
+    console_add(f"сохранено raw-файлов: {len(out_files)} ({base})")
+    return {"ok": True, "source": source, "files": out_files}
+
+
+@app.get("/api/saved/{name}")
+def api_saved(name: str):
+    if not SAVED_RE.fullmatch(name):
+        return JSONResponse(status_code=404, content={"ok": False, "detail": "bad name"})
+    p = SAVED_DIR / name
+    if not p.is_file():
+        return JSONResponse(status_code=404, content={"ok": False, "detail": "нет файла"})
+    media = "audio/wav" if p.suffix.lower() == ".wav" else "application/octet-stream"
+    return FileResponse(p, media_type=media,
+                        headers={"Cache-Control": "no-store, max-age=0"})
 
 
 @app.post("/api/auto")
@@ -1279,6 +1594,7 @@ def main() -> None:
     config_load()
     set_live(bool((CFG.get("ui") or {}).get("auto")))
     _restore_last_session()
+    rotate_storage()
     hist_max = max(1, min(int((CFG.get("ui") or {}).get("history") or 30), 50))
     S.history = deque(S.history, maxlen=hist_max)
     console_add(f"сервис запущен: http://{args.host}:{args.port}, "

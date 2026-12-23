@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>I2S · визуализация звука — лог-анализатор</title>
-<link rel="stylesheet" href="/static/app.css?v=20261223h">
+<link rel="stylesheet" href="/static/app.css?v=20261223i">
 </head>
 <body>
 <header>
@@ -65,13 +65,17 @@
               <option value="16000000">16 МГц</option>
             </select>
           </label>
-          <label title="длительность одного окна захвата (чанка); для живого режима — размер чанка">размер чанка
+          <label title="размер одного окна захвата (чанка). 20 с при 8 МГц = ~320 МБ .sr; обновления реже, но меньше разрывов">размер чанка
             <select id="selDur" onchange="applyCfg({duration_s:parseFloat(this.value)})">
               <option value="0.05">50 мс</option>
               <option value="0.1">100 мс</option>
               <option value="0.2">200 мс</option>
               <option value="0.5">500 мс</option>
               <option value="1">1 с</option>
+              <option value="2">2 с</option>
+              <option value="5">5 с</option>
+              <option value="10">10 с</option>
+              <option value="20">20 с</option>
             </select>
           </label>
           <label>усиление WAV
@@ -154,7 +158,12 @@
                  oninput="setWindowScroll(this.value)"
                  title="горизонтальная прокрутка окна просмотра" disabled>
           <span class="muted" id="winRange">—</span>
+          <button id="btnSaveWav" class="mini ghost" onclick="saveWav()"
+                  title="сохранить выбранный участок WAV в data/saved (вне ротации)">💾 WAV</button>
+          <button id="btnSaveRaw" class="mini ghost" onclick="saveRaw()"
+                  title="сохранить raw .sr, попадающие в выбранный участок, в data/saved">💾 raw</button>
         </div>
+        <div class="muted" id="savedInfo" style="margin-top:4px"></div>
       </div>
       <div class="card spec">
         <div class="head"><span class="muted">спектр</span><span class="muted" id="specMeta" style="margin-right:0">—</span></div>
@@ -168,6 +177,6 @@
     </div>
   </div>
 </main>
-<script src="/static/app.js?v=20261223h"></script>
+<script src="/static/app.js?v=20261223i"></script>
 </body>
 </html>

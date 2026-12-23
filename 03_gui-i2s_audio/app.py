@@ -63,7 +63,7 @@ DEFAULT_CFG = {
         "offset": "auto",
     },
     "audio": {"gain": 1.0, "remove_dc": True},
-    "ui": {"auto": False, "poll_ms": 700, "history": 30},
+    "ui": {"auto": False, "poll_ms": 700, "live_gap_ms": 80, "history": 30},
     "logs": {"keep": 30},
 }
 
@@ -143,6 +143,10 @@ class State:
         self.history: deque = deque(maxlen=50)
         self.last_error: str | None = None
         self.auto = bool((CFG.get("ui") or {}).get("auto"))
+        # живой захват = тот же фоновый цикл, но без ограничения по времени:
+        # идёт, пока S.auto=True (кнопка «Стоп» / POST /api/live/stop).
+        self.live_since = 0.0
+        self.live_chunks = 0
         self.stop = threading.Event()
         self.count = 0
         self.busy = False
@@ -154,12 +158,33 @@ class State:
             "count": self.count,
             "busy": self.busy,
             "auto": self.auto,
+            "live": self.auto,
+            "live_since": self.live_since,
+            "live_chunks": self.live_chunks,
             "last_error": self.last_error,
             "has_latest": self.latest is not None,
         }
 
 
 S = State()
+
+
+def set_live(enabled: bool) -> bool:
+    """Включить/выключить живой захват (без сохранения в config.yaml)."""
+    enabled = bool(enabled)
+    was = S.auto
+    S.auto = enabled
+    if enabled:
+        if not was or not S.live_since:
+            S.live_since = time.time()
+            S.live_chunks = 0
+    else:
+        S.live_since = 0.0
+        S.live_chunks = 0
+    return S.auto
+
+
+set_live(S.auto)
 
 
 # --------------------------------------------------------------------------- #
@@ -656,6 +681,8 @@ def run_capture(file: str | None = None) -> dict:
                 S.latest = result
                 S.history.append(summary)
                 S.count += 1
+                if S.auto:
+                    S.live_chunks += 1
                 S.last_error = None
             console_add(
                 f"{source_note}: {result['frames']} отсч. @ "
@@ -675,12 +702,20 @@ def run_capture(file: str | None = None) -> dict:
 
 
 def auto_worker() -> None:
+    """Фоновый цикл: в живом режиме снимает чанки подряд без лимита времени."""
     while not S.stop.is_set():
         if S.auto and not S.busy:
-            run_capture()
-        poll = max(0.15, min(float((CFG.get("ui") or {}).get("poll_ms") or 700),
-                             5000.0) / 1000.0)
-        S.stop.wait(poll)
+            r = run_capture()
+            if not r.get("ok"):
+                # нет BCLK/WS или анализатора — не долбим прибор каждые 80 мс
+                S.stop.wait(1.0)
+                continue
+        ui = CFG.get("ui") or {}
+        if S.auto:
+            gap = float(ui.get("live_gap_ms") or 80) / 1000.0
+        else:
+            gap = float(ui.get("poll_ms") or 700) / 1000.0
+        S.stop.wait(max(0.02, min(gap, 5.0)))
 
 
 # --------------------------------------------------------------------------- #
@@ -727,7 +762,9 @@ def api_status():
 def api_latest():
     with S.lock:
         return {"ok": True, "latest": S.latest, "last_error": S.last_error,
-                "busy": S.busy, "auto": S.auto, "count": S.count}
+                "busy": S.busy, "auto": S.auto, "live": S.auto,
+                "live_since": S.live_since, "live_chunks": S.live_chunks,
+                "count": S.count}
 
 
 @app.get("/api/history")
@@ -785,9 +822,13 @@ def api_config(body: dict = Body(default_factory=dict)):
             CFG.setdefault("audio", {})["remove_dc"] = bool(body["remove_dc"])
         if "poll_ms" in body:
             CFG.setdefault("ui", {})["poll_ms"] = int(max(150, min(int(body["poll_ms"]), 5000)))
-        if "auto" in body:
-            CFG.setdefault("ui", {})["auto"] = bool(body["auto"])
-            S.auto = bool(body["auto"])
+        if "live_gap_ms" in body:
+            CFG.setdefault("ui", {})["live_gap_ms"] = int(
+                max(20, min(int(body["live_gap_ms"]), 5000)))
+        if "auto" in body or "live" in body:
+            en = bool(body.get("live", body.get("auto")))
+            CFG.setdefault("ui", {})["auto"] = en
+            set_live(en)
         config_save()
         return {"ok": True, "config": CFG}
     except Exception as e:  # noqa: BLE001
@@ -797,8 +838,8 @@ def api_config(body: dict = Body(default_factory=dict)):
 
 @app.post("/api/config/reload")
 def api_config_reload():
+    # живой захват — рантайм-режим: перечитывание YAML его не останавливает
     config_load()
-    S.auto = bool((CFG.get("ui") or {}).get("auto"))
     return {"ok": True, "config": CFG}
 
 
@@ -807,12 +848,30 @@ def api_capture(body: dict = Body(default_factory=dict)):
     return run_capture(str(body.get("file") or "") or None)
 
 
+@app.post("/api/live/start")
+def api_live_start():
+    """Живой захват: цикл коротких захватов без лимита времени до /api/live/stop."""
+    set_live(True)
+    console_add("живой захват: старт (без ограничения по времени)")
+    return {"ok": True, "live": True, "auto": True,
+            "live_since": S.live_since, "live_chunks": S.live_chunks}
+
+
+@app.post("/api/live/stop")
+def api_live_stop():
+    set_live(False)
+    console_add("живой захват: остановлен")
+    return {"ok": True, "live": False, "auto": False}
+
+
 @app.post("/api/auto")
 def api_auto(body: dict = Body(default_factory=dict)):
-    S.auto = bool(body.get("enabled"))
-    CFG.setdefault("ui", {})["auto"] = S.auto
+    """Совместимость со старым API: авто-цикл = тот же живой захват."""
+    en = bool(body.get("enabled"))
+    CFG.setdefault("ui", {})["auto"] = en
+    set_live(en)
     config_save()
-    return {"ok": True, "auto": S.auto}
+    return {"ok": True, "auto": S.auto, "live": S.auto}
 
 
 @app.post("/api/console/clear")
@@ -859,7 +918,7 @@ def main() -> None:
     CONFIG_FILE = Path(args.config)
     PORT_DEFAULT = args.port
     config_load()
-    S.auto = bool((CFG.get("ui") or {}).get("auto"))
+    set_live(bool((CFG.get("ui") or {}).get("auto")))
     hist_max = max(1, min(int((CFG.get("ui") or {}).get("history") or 30), 50))
     S.history = deque(S.history, maxlen=hist_max)
     console_add(f"сервис запущен: http://{args.host}:{args.port}, "

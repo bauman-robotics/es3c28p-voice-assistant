@@ -61,6 +61,8 @@ button:hover,select:hover{border-color:#3d444d}
 button:disabled{opacity:.55;cursor:default}
 button.primary{background:var(--accent-btn);border-color:#2ea043;color:#fff}
 button.primary:hover{background:var(--accent);border-color:var(--accent)}
+button.danger{background:#3a1d1d;border-color:#6e2b2b;color:#ffd6d6}
+button.danger:hover{background:#5a2424}
 button.ghost{background:#21262d}
 button.mini{padding:3px 8px;font-size:12px}
 input{cursor:text}

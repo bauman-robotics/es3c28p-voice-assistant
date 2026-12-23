@@ -3,6 +3,7 @@ let latest = null;
 let lastId = 0;
 let cfg = null;
 let busy = false;
+let liveState = {live: false, since: 0, chunks: 0};
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({
@@ -54,6 +55,30 @@ function flashMeta(text) {
 /* ------------------------------------------------------------------ */
 /* статус и настройки                                                  */
 /* ------------------------------------------------------------------ */
+function hms(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') +
+         ':' + String(s).padStart(2, '0');
+}
+function tickLive() {
+  if (!liveState.live) return;
+  el('liveUp').textContent = hms(Date.now() / 1000 - (liveState.since || Date.now() / 1000));
+  el('liveN').textContent = liveState.chunks;
+}
+function updateLiveUi(r) {
+  const live = !!(r && (r.live !== undefined ? r.live : r.auto));
+  liveState.live = live;
+  liveState.since = (r && r.live_since) || 0;
+  liveState.chunks = (r && r.live_chunks) || 0;
+  const pill = el('livePill');
+  if (pill) pill.style.display = live ? '' : 'none';
+  if (el('btnLive')) el('btnLive').disabled = live;
+  if (el('btnLiveStop')) el('btnLiveStop').disabled = !live;
+  if (el('btnCapture')) el('btnCapture').disabled = live || busy;
+  tickLive();
+}
+
 async function loadStatus() {
   try {
     const st = await j('/api/status');
@@ -65,7 +90,7 @@ async function loadStatus() {
     el('anaState').innerHTML = sup.present
       ? '<span class="ok">найден</span>'
       : '<span class="bad">' + (sup.ok === false ? 'нет связи' : 'не найден') + '</span>';
-    el('cbAuto').checked = !!st.auto;
+    updateLiveUi(st);
     syncControls();
   } catch (e) {
     el('pillState').innerHTML = '<span class="bad">нет связи</span>';
@@ -140,20 +165,37 @@ async function reloadCfg() {
   } catch (e) { showErr('конфиг: нет связи с сервисом'); }
 }
 
-async function setAuto(on) {
+async function liveStart() {
+  showErr('');
   try {
-    const r = await j('/api/auto', {method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({enabled: !!on})});
-    if (!r.ok) showErr('авто: ' + (r.detail || 'ошибка'));
-  } catch (e) { showErr('авто: нет связи с сервисом'); }
+    const r = await j('/api/live/start', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: '{}'});
+    if (r.ok) {
+      updateLiveUi(r);
+      flashMeta('живой захват идёт');
+    } else {
+      showErr('живой захват: ' + (r.detail || 'ошибка'));
+    }
+  } catch (e) { showErr('живой захват: нет связи с сервисом'); }
+}
+async function liveStop() {
+  try {
+    const r = await j('/api/live/stop', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: '{}'});
+    if (r.ok) {
+      updateLiveUi(r);
+      flashMeta('живой захват остановлен');
+    } else {
+      showErr('живой захват: ' + (r.detail || 'ошибка'));
+    }
+  } catch (e) { showErr('живой захват: нет связи с сервисом'); }
 }
 
 /* ------------------------------------------------------------------ */
 /* захват                                                              */
 /* ------------------------------------------------------------------ */
 async function capture() {
-  if (busy) return;
+  if (busy || liveState.live) return;
   busy = true;
   el('btnCapture').disabled = true;
   el('btnCapture').textContent = 'Снимаю…';
@@ -173,7 +215,7 @@ async function capture() {
     showErr('захват: нет связи с сервисом');
   } finally {
     busy = false;
-    el('btnCapture').disabled = false;
+    el('btnCapture').disabled = liveState.live;
     el('btnCapture').textContent = '▶ Снять';
   }
 }
@@ -184,6 +226,7 @@ async function pollLatest() {
     if (r.last_error) showErr(r.last_error);
     else if (!r.busy) showErr('');
     if (r.latest && r.latest.id !== lastId) applyLatest(r.latest);
+    updateLiveUi(r);
     el('capMeta').title = r.busy ? 'идёт захват' : '';
   } catch (e) {}
 }
@@ -426,5 +469,6 @@ loadStatus();
 pollLatest();
 refreshConsole();
 setInterval(loadStatus, 2000);
-setInterval(pollLatest, 700);
+setInterval(pollLatest, 500);
 setInterval(refreshConsole, 2000);
+setInterval(tickLive, 1000);

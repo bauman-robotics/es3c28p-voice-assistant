@@ -6,7 +6,9 @@ let busy = false;
 let liveState = {live: false, since: 0, chunks: 0};
 // заморозка/приближение графика (как в 04_gui-i2c)
 let frozen = false;       // график не следует за новыми кадрами
-let frozenData = null;    // снимок latest на момент заморозки
+let frozenData = null;    // снимок графика на момент заморозки
+// последняя запись живой сессии (WAV + wave для навигации), показывается после «Стоп»
+let sessionView = null;
 let zoom = null;          // {i0, i1} — индексы участка в wave
 let zoomDrag = null;      // {x0, x1} — выделение мышью (пиксели canvas)
 let wavePlot = null;      // геометрия графика для мыши/колеса
@@ -62,7 +64,9 @@ function flashMeta(text) {
 /* заморозка графика и приближение участка                             */
 /* ------------------------------------------------------------------ */
 function graphData() {
-  return (frozen && frozenData) ? frozenData : latest;
+  if (frozen && frozenData) return frozenData;
+  if (sessionView) return sessionView;
+  return latest;
 }
 function fullWave() {
   const d = graphData();
@@ -78,25 +82,28 @@ function updateFreezeUi() {
   if (badge) badge.hidden = !frozen;
 }
 function toggleFreeze() {
-  frozen = !frozen;
-  if (frozen) {
-    frozenData = latest;
-    zoom = null;
-    zoomDrag = null;
+  if (!frozen) {
+    const cur = graphData();
+    if (!cur) { flashMeta('данных для заморозки нет'); return; }
+    frozen = true;
+    frozenData = cur;
   } else {
+    frozen = false;
     frozenData = null;
-    zoom = null;
-    zoomDrag = null;
   }
+  zoom = null;
+  zoomDrag = null;
   updateFreezeUi();
   drawWave();
   drawSpec();
   flashMeta(frozen ? 'график заморожен' : 'график продолжает обновляться');
 }
 function ensureFrozenForZoom() {
-  if (!frozen && latest) {
+  if (!frozen) {
+    const cur = graphData();
+    if (!cur) return;
     frozen = true;
-    frozenData = latest;
+    frozenData = cur;
     zoom = null;
     // zoomDrag не трогаем: выделение мышью может быть в процессе
     updateFreezeUi();
@@ -107,6 +114,85 @@ function zoomReset() {
   zoom = null;
   zoomDrag = null;
   drawWave();
+}
+
+function setSessionMetrics(d) {
+  el('mSource').textContent = 'запись · ' + fmtNum(d.duration_s, 1) + ' с';
+  el('mRate').textContent = fmtNum(d.rate_hz, 1) + ' Гц';
+  el('mCap').textContent = d.capture_rate_hz ? fmtNum(d.capture_rate_hz, 1) + ' Гц' : '—';
+  el('mBits').textContent = d.bits_per_frame || '—';
+  el('mSlot').textContent = d.slot_bits ? d.slot_bits + ' бит' : '—';
+  el('mOffset').textContent = (d.offset === null || d.offset === undefined) ? '—' : d.offset;
+  el('mChannel').textContent = (d.channel_used || '—') +
+    (d.channel ? ' (' + d.channel + ')' : '');
+  el('mFrames').textContent = d.frames;
+  el('mDur').textContent = fmtNum(d.duration_s * 1000, 1) + ' мс';
+  el('mRms').textContent = fmtNum(d.rms, 1);
+  el('mPeak').textContent = d.peak;
+  el('mDc').textContent = fmtNum(d.dc, 1);
+  el('mClip').textContent = fmtNum(d.clipping_pct, 2) + ' %';
+  el('mPeakHz').textContent = fmtNum(d.peak_hz, 1) + ' Гц';
+  el('mAc').textContent = '—';
+  el('ratePill').textContent = fmtNum(d.rate_hz, 1) + ' Гц';
+  el('slotPill').textContent = d.slot_bits ? d.slot_bits + ' бит' : '—';
+  if (d.input) el('srcPill').textContent = d.input + ' (D' + (d.data_line ?? '?') + ')';
+}
+
+function showLiveView() {
+  sessionView = null;
+  frozen = false;
+  frozenData = null;
+  zoom = null;
+  zoomDrag = null;
+  updateFreezeUi();
+  const pill = el('recPill');
+  if (pill) pill.style.display = 'none';
+  if (latest) applyLatest(latest);
+  else { drawWave(); drawSpec(); }
+}
+
+async function loadSession(quiet) {
+  if (liveState.live) return false;   // во время живой записи запись ещё пишется
+  try {
+    const r = await j('/api/session/latest');
+    if (!r.ok || !r.session) {
+      if (!quiet) showErr('запись: ' + (r.detail || 'нет записи'));
+      return false;
+    }
+    const d = r.session;
+    sessionView = d;
+    frozen = false;
+    frozenData = null;
+    zoom = null;
+    zoomDrag = null;
+    updateFreezeUi();
+    const player = el('player');
+    if (d.wav && d.wav_url) {
+      if (player.dataset.wav !== d.wav) {
+        player.dataset.wav = d.wav;
+        player.src = d.wav_url;
+        player.load();
+      }
+      el('wavLink').innerHTML =
+        '<a href="' + esc(d.wav_url) + '" download="' + esc(d.wav) + '">скачать WAV</a>' +
+        ' · ' + esc(d.wav) + ' · ' + (d.wav_bytes || 0) + ' байт';
+    }
+    const pill = el('recPill');
+    if (pill) pill.style.display = '';
+    const info = el('recInfo');
+    if (info) {
+      info.textContent = fmtNum(d.duration_s, 1) + ' с · ' + d.chunks +
+        ' кадров' + (d.downsampled ? ' · обзор' : '');
+    }
+    setSessionMetrics(d);
+    drawWave();
+    drawSpec();
+    showErr('');
+    return true;
+  } catch (e) {
+    if (!quiet) showErr('запись: нет связи с сервисом');
+    return false;
+  }
 }
 
 /* выбор ширины окна просмотра (мс) и горизонтальная прокрутка окна */
@@ -232,6 +318,7 @@ function updateLiveUi(r) {
   if (el('btnLive')) el('btnLive').disabled = live;
   if (el('btnLiveStop')) el('btnLiveStop').disabled = !live;
   if (el('btnCapture')) el('btnCapture').disabled = live || busy;
+  if (el('btnSession')) el('btnSession').disabled = live;
   tickLive();
 }
 
@@ -327,6 +414,7 @@ async function liveStart() {
     const r = await j('/api/live/start', {method: 'POST',
       headers: {'Content-Type': 'application/json'}, body: '{}'});
     if (r.ok) {
+      showLiveView();
       updateLiveUi(r);
       flashMeta('живой захват идёт');
     } else {
@@ -340,7 +428,9 @@ async function liveStop() {
       headers: {'Content-Type': 'application/json'}, body: '{}'});
     if (r.ok) {
       updateLiveUi(r);
-      flashMeta('живой захват остановлен');
+      const loaded = await loadSession(true);
+      flashMeta(loaded ? 'живой захват остановлен — открыта запись'
+                       : 'живой захват остановлен (запись пуста)');
     } else {
       showErr('живой захват: ' + (r.detail || 'ошибка'));
     }
@@ -352,6 +442,7 @@ async function liveStop() {
 /* ------------------------------------------------------------------ */
 async function capture() {
   if (busy || liveState.live) return;
+  if (sessionView) showLiveView();
   busy = true;
   el('btnCapture').disabled = true;
   el('btnCapture').textContent = 'Снимаю…';
@@ -409,15 +500,17 @@ function applyLatest(d) {
   el('mPeakHz').textContent = fmtNum(d.peak_hz, 1) + ' Гц';
   el('mAc').textContent = fmtNum(d.ac, 3);
 
-  const player = el('player');
-  if (player.dataset.wav !== d.wav) {
-    player.dataset.wav = d.wav;
-    player.src = d.wav_url;
-    player.load();
+  if (!sessionView) {
+    const player = el('player');
+    if (player.dataset.wav !== d.wav) {
+      player.dataset.wav = d.wav;
+      player.src = d.wav_url;
+      player.load();
+    }
+    el('wavLink').innerHTML =
+      '<a href="' + esc(d.wav_url) + '" download="' + esc(d.wav) + '">скачать WAV</a>' +
+      ' · ' + esc(d.wav) + ' · ' + d.wav_bytes + ' байт';
   }
-  el('wavLink').innerHTML =
-    '<a href="' + esc(d.wav_url) + '" download="' + esc(d.wav) + '">скачать WAV</a>' +
-    ' · ' + esc(d.wav) + ' · ' + d.wav_bytes + ' байт';
 
   const warns = [];
   if (d.clipping_pct > 1) warns.push('клиппинг ' + fmtNum(d.clipping_pct, 2) + ' %');
@@ -427,9 +520,8 @@ function applyLatest(d) {
   if (Math.abs(d.dc) > 1000) warns.push('большой DC ' + fmtNum(d.dc, 0) + ' (убран из WAV)');
   showWarn(warns.join(' · '));
 
-  // заморозка: новые кадры продолжают приходить (метрики/консоль/плеер),
-  // но картинка графика не меняется до нажатия «▶ продолжить»
-  if (!frozen) {
+  // заморозка/просмотр записи: новые кадры не должны перетирать картинку
+  if (!frozen && !sessionView) {
     drawWave();
     drawSpec();
   }
@@ -451,6 +543,24 @@ function canvasSetup(c, fallbackH) {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
   return {g, w, h};
+}
+
+function reducePoints(pts, maxPoints) {
+  // для длинной записи рисуем не все точки: берём пик в каждой группе,
+  // при приближении массив короткий и рисуется полностью
+  if (pts.length <= maxPoints) return pts;
+  const stride = Math.ceil(pts.length / maxPoints);
+  const out = [];
+  for (let i = 0; i < pts.length; i += stride) {
+    let best = pts[i], bestAbs = Math.abs(best);
+    const end = Math.min(pts.length, i + stride);
+    for (let j = i + 1; j < end; j++) {
+      const a = Math.abs(pts[j]);
+      if (a > bestAbs) { best = pts[j]; bestAbs = a; }
+    }
+    out.push(best);
+  }
+  return out;
 }
 
 function drawWave() {
@@ -490,6 +600,7 @@ function drawWave() {
   for (let i = 0; i < pts.length; i++) mx = Math.max(mx, Math.abs(pts[i]));
   if (mx < 1) mx = 1;
   const lim = mx * 1.12;
+  const drawPts = reducePoints(pts, Math.max(400, Math.floor(W * 2)));
 
   const nFull = full.length;
   const durMs = (data.duration_s ? data.duration_s : 0) * 1000;
@@ -497,7 +608,7 @@ function drawWave() {
   const frac1 = nFull > 1 ? i1 / (nFull - 1) : 1;
   const t0 = durMs * frac0, t1 = durMs * frac1;
   const tSpan = Math.max(0, t1 - t0);
-  const n = pts.length;
+  const n = drawPts.length;
 
   // сетка Y
   g.strokeStyle = '#232a33';
@@ -528,9 +639,11 @@ function drawWave() {
 
   wavePlot = {l: pad.l, t: pad.t, w: W, h: H, nFull: nFull, nView: n};
   el('waveMeta').textContent =
+    (sessionView ? 'запись · ' : '') +
     data.frames + ' отсчётов · ' + fmtNum(data.duration_s * 1000, 1) + ' мс · ' +
     fmtNum(data.rate_hz, 1) + ' Гц' +
     (zoom ? ' · участок ' + t0.toFixed(1) + '–' + t1.toFixed(1) + ' мс' : '') +
+    (data.downsampled ? ' · обзор (прорежено)' : '') +
     (frozen ? ' · ❄' : '');
   updateWindowUi();
 
@@ -541,8 +654,8 @@ function drawWave() {
   grad.addColorStop(0, 'rgba(63,185,80,.30)');
   grad.addColorStop(1, 'rgba(63,185,80,0)');
   g.beginPath();
-  g.moveTo(x(0), y(pts[0]));
-  for (let i = 1; i < n; i++) g.lineTo(x(i), y(pts[i]));
+  g.moveTo(x(0), y(drawPts[0]));
+  for (let i = 1; i < n; i++) g.lineTo(x(i), y(drawPts[i]));
   g.lineTo(x(n - 1), pad.t + H);
   g.lineTo(x(0), pad.t + H);
   g.closePath();
@@ -550,14 +663,14 @@ function drawWave() {
   g.fill();
 
   g.beginPath();
-  g.moveTo(x(0), y(pts[0]));
-  for (let i = 1; i < n; i++) g.lineTo(x(i), y(pts[i]));
+  g.moveTo(x(0), y(drawPts[0]));
+  for (let i = 1; i < n; i++) g.lineTo(x(i), y(drawPts[i]));
   g.strokeStyle = '#3fb950';
   g.lineWidth = n > 2500 ? 1 : 1.5;
   g.stroke();
 
   // последняя точка
-  const lx = x(n - 1), ly = y(pts[n - 1]);
+  const lx = x(n - 1), ly = y(drawPts[n - 1]);
   g.beginPath(); g.arc(lx, ly, 3.5, 0, Math.PI * 2);
   g.fillStyle = '#3fb950'; g.fill();
   g.strokeStyle = '#0e1116'; g.lineWidth = 2; g.stroke();
@@ -593,6 +706,7 @@ function drawSpec() {
   }
   const maxf = sp.max_hz || freqs[freqs.length - 1] || 1;
   el('specMeta').textContent =
+    (sessionView ? 'запись · ' : '') +
     'пик ' + fmtNum(sp.peak_hz, 1) + ' Гц · до ' +
     fmtNum(sp.max_hz / 1000, 1) + ' кГц' + (frozen ? ' · ❄' : '');
 

@@ -147,6 +147,8 @@ class State:
         # идёт, пока S.auto=True (кнопка «Стоп» / POST /api/live/stop).
         self.live_since = 0.0
         self.live_chunks = 0
+        # запись живой сессии: чанки складываются в один PCM, по «Стоп» -> WAV
+        self.session: dict | None = None
         self.stop = threading.Event()
         self.count = 0
         self.busy = False
@@ -169,16 +171,261 @@ class State:
 S = State()
 
 
+# --------------------------------------------------------------------------- #
+# запись живой сессии: чанки -> один PCM -> WAV + обзор для навигации
+# --------------------------------------------------------------------------- #
+def session_start() -> None:
+    with S.lock:
+        if S.session and S.session.get("active"):
+            return
+        sid = datetime.now().strftime("session_%Y%m%d_%H%M%S_%f")[:-3]
+        S.session = {
+            "id": sid,
+            "active": True,
+            "started": time.time(),
+            "stopped": 0.0,
+            "rate_hz": 0.0,
+            "pcm_path": str(AUDIO_DIR / (sid + ".pcm")),
+            "wav": None,
+            "wav_url": None,
+            "wav_bytes": 0,
+            "samples": 0,
+            "chunks": 0,
+            "input": "",
+            "signals": {},
+            "data_line": 0,
+            "capture_rate_hz": 0.0,
+            "bits_per_frame": 0,
+            "slot_bits": 0,
+            "offset": None,
+            "channel": "",
+            "channel_used": "",
+        }
+    console_add("живой захват: запись сессии начата")
+
+
+def session_append(pcm_bytes: bytes, result: dict) -> None:
+    """Дописать PCM-чанк в текущую запись (пока сессия активна)."""
+    if not pcm_bytes:
+        return
+    try:
+        AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    with S.lock:
+        s = S.session
+        if not s or not s.get("active"):
+            return
+        rate = float(result.get("rate_hz") or 0.0)
+        if rate and not s.get("rate_hz"):
+            s["rate_hz"] = rate
+        elif rate and s.get("rate_hz") and abs(rate - s["rate_hz"]) / s["rate_hz"] > 0.005:
+            if not s.get("rate_warned"):
+                s["rate_warned"] = True
+                console_add(f"запись: частота сменилась {s['rate_hz']:.1f} -> {rate:.1f} Гц", "warn")
+        if not s.get("chunks"):
+            for k in ("input", "signals", "data_line", "capture_rate_hz",
+                      "bits_per_frame", "slot_bits", "offset", "channel",
+                      "channel_used"):
+                if k in result:
+                    s[k] = result[k]
+        s["chunks"] = int(s.get("chunks") or 0) + 1
+        s["samples"] = int(s.get("samples") or 0) + len(pcm_bytes) // 2
+        s["last_id"] = result.get("id")
+        s["last_ts"] = result.get("ts")
+        pcm_path = Path(s["pcm_path"])
+        try:
+            with pcm_path.open("ab") as f:
+                f.write(pcm_bytes)
+        except Exception as e:  # noqa: BLE001
+            console_add(f"запись: ошибка записи PCM: {e}", "error")
+            return
+
+
+def _read_session_samples(s: dict) -> np.ndarray:
+    wav_name = s.get("wav")
+    if wav_name:
+        p = AUDIO_DIR / str(wav_name)
+        if p.is_file():
+            try:
+                with wave.open(str(p), "rb") as w:
+                    raw = w.readframes(w.getnframes())
+                return np.frombuffer(raw, dtype="<i2").astype(np.int16)
+            except Exception:
+                pass
+    pcm = Path(str(s.get("pcm_path") or ""))
+    if pcm.is_file():
+        try:
+            raw = pcm.read_bytes()
+            raw = raw[:len(raw) // 2 * 2]
+            return np.frombuffer(raw, dtype="<i2").astype(np.int16)
+        except Exception:
+            pass
+    return np.array([], dtype=np.int16)
+
+
+def _prune_sessions(keep: int = 10) -> None:
+    try:
+        files = sorted(AUDIO_DIR.glob("session_*.wav"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in files[keep:]:
+            old.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def session_finish() -> None:
+    """Завершить запись: PCM -> session_*.wav, обновить метаданные."""
+    with S.lock:
+        s = S.session
+        if not s or not s.get("active"):
+            return
+        s["active"] = False
+        s["stopped"] = time.time()
+        pcm_path = Path(str(s.get("pcm_path") or ""))
+        rate = float(s.get("rate_hz") or 0.0)
+        samples = int(s.get("samples") or 0)
+    if samples <= 0 or rate <= 0 or not pcm_path.is_file():
+        try:
+            pcm_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        with S.lock:
+            if S.session is s and not s.get("wav"):
+                S.session = None
+        console_add("живой захват: запись пуста", "warn")
+        return
+    wav_name = str(s["id"]) + ".wav"
+    wav_path = AUDIO_DIR / wav_name
+    try:
+        raw = pcm_path.read_bytes()
+        raw = raw[:len(raw) // 2 * 2]
+        pcm = np.frombuffer(raw, dtype="<i2")
+        with wave.open(str(wav_path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(int(round(rate)))
+            w.writeframes(pcm.tobytes())
+        pcm_path.unlink(missing_ok=True)
+    except Exception as e:  # noqa: BLE001
+        console_add(f"запись: WAV не создан: {e}", "error")
+        with S.lock:
+            if S.session is s:
+                s["active"] = True
+        return
+    duration = samples / rate
+    with S.lock:
+        s["wav"] = wav_name
+        s["wav_url"] = f"/api/audio/{wav_name}"
+        s["wav_bytes"] = wav_path.stat().st_size
+        s["duration_s"] = duration
+    _prune_sessions()
+    console_add(
+        f"живой захват: запись {duration:.1f} с, {samples} отсч., "
+        f"{s.get('chunks')} кадров, {wav_name}")
+
+
+def session_summary() -> dict:
+    with S.lock:
+        s = S.session
+        if not s:
+            return {"has": False, "active": False}
+        rate = float(s.get("rate_hz") or 0.0)
+        samples = int(s.get("samples") or 0)
+        return {
+            "has": bool(samples),
+            "active": bool(s.get("active")),
+            "samples": samples,
+            "chunks": int(s.get("chunks") or 0),
+            "duration_s": round(samples / rate, 2) if rate else 0.0,
+            "wav": s.get("wav"),
+            "wav_url": s.get("wav_url"),
+        }
+
+
+def session_public(max_points: int = 300000) -> dict:
+    """Обзор последней записи для графика/навигации."""
+    with S.lock:
+        s = dict(S.session) if S.session else None
+    if not s or int(s.get("samples") or 0) <= 0:
+        return {"ok": False, "detail": "нет записи"}
+    samples = _read_session_samples(s)
+    rate = float(s.get("rate_hz") or 0.0)
+    if samples.size == 0 or rate <= 0:
+        return {"ok": False, "detail": "запись пуста"}
+    total = int(samples.size)
+    if total > max_points:
+        idx = np.linspace(0, total - 1, max_points).round().astype(int)
+        wave_arr = samples[idx]
+        downsampled = True
+    else:
+        wave_arr = samples
+        downsampled = False
+    x = samples.astype(np.float64)
+    dc = float(x.mean())
+    centered = x - dc
+    rms = float(centered.std()) if centered.size else 0.0
+    peak = int(np.abs(centered).max()) if centered.size else 0
+    clip_pct = float((np.abs(x) >= 32767).mean() * 100.0) if x.size else 0.0
+    wf = wave_arr.astype(np.float64)
+    spec = _spectrum(wf - wf.mean(), rate)
+    duration = total / rate
+    return {"ok": True, "session": {
+        "id": s.get("id"),
+        "source": "запись",
+        "active": bool(s.get("active")),
+        "started": s.get("started"),
+        "stopped": s.get("stopped"),
+        "duration_s": round(duration, 6),
+        "frames": total,
+        "samples": total,
+        "rate_hz": round(rate, 2),
+        "chunks": int(s.get("chunks") or 0),
+        "wave": [int(v) for v in wave_arr],
+        "downsampled": downsampled,
+        "spectrum": spec,
+        "rms": round(rms, 2),
+        "peak": peak,
+        "dc": round(dc, 2),
+        "clipping_pct": round(clip_pct, 3),
+        "peak_hz": spec.get("peak_hz", 0.0),
+        "wav": s.get("wav"),
+        "wav_url": s.get("wav_url"),
+        "wav_bytes": s.get("wav_bytes"),
+        "input": s.get("input"),
+        "signals": s.get("signals"),
+        "data_line": s.get("data_line"),
+        "capture_rate_hz": s.get("capture_rate_hz"),
+        "bits_per_frame": s.get("bits_per_frame"),
+        "slot_bits": s.get("slot_bits"),
+        "offset": s.get("offset"),
+        "channel": s.get("channel"),
+        "channel_used": s.get("channel_used"),
+        "last_ts": s.get("last_ts"),
+    }}
+
+
 def set_live(enabled: bool) -> bool:
     """Включить/выключить живой захват (без сохранения в config.yaml)."""
     enabled = bool(enabled)
     was = S.auto
-    S.auto = enabled
     if enabled:
         if not was or not S.live_since:
+            S.auto = True
             S.live_since = time.time()
             S.live_chunks = 0
+            session_start()
     else:
+        S.auto = False
+        active = False
+        with S.lock:
+            active = bool(S.session and S.session.get("active"))
+        if active:
+            # даём текущему захвату доиграть, чтобы он попал в запись
+            deadline = time.time() + 3.0
+            while S.busy and time.time() < deadline:
+                time.sleep(0.05)
+            session_finish()
         S.live_since = 0.0
         S.live_chunks = 0
     return S.auto
@@ -648,6 +895,8 @@ def _make_result(dec: dict, path: Path, parsed: dict, from_file: bool) -> dict:
         "wav": wav_name,
         "wav_url": f"/api/audio/{wav_name}",
         "wav_bytes": wav_bytes,
+        # служебное: PCM для записи живой сессии; из ответа убирается в run_capture
+        "_pcm": out.astype("<i2").tobytes(),
     }
 
 
@@ -673,6 +922,7 @@ def run_capture(file: str | None = None) -> dict:
             parsed = load_sr(path)
             dec = decode_i2s(parsed["channels"], parsed["rate"], CFG)
             result = _make_result(dec, path, parsed, bool(file))
+            pcm_bytes = result.pop("_pcm", b"")
             summary = {k: result[k] for k in (
                 "id", "ts", "source", "rate_hz", "slot_bits", "offset",
                 "channel", "frames", "duration_s", "rms", "peak", "dc",
@@ -684,6 +934,8 @@ def run_capture(file: str | None = None) -> dict:
                 if S.auto:
                     S.live_chunks += 1
                 S.last_error = None
+            if pcm_bytes and not file:
+                session_append(pcm_bytes, result)
             console_add(
                 f"{source_note}: {result['frames']} отсч. @ "
                 f"{result['rate_hz']:.1f} Гц, слот {result['slot_bits']} бит, "
@@ -729,6 +981,7 @@ async def lifespan(_app: FastAPI):
     threading.Thread(target=auto_worker, daemon=True).start()
     yield
     S.stop.set()
+    session_finish()
 
 
 app = FastAPI(title="I2S Audio GUI", version=VERSION, lifespan=lifespan)
@@ -753,6 +1006,7 @@ def api_status():
         "version": VERSION,
         "uptime_s": round(time.time() - S.started, 1),
         **S.summary(),
+        "session": session_summary(),
         "config": CFG,
         "supervisor": {"url": sup_url(), **pres},
     }
@@ -861,7 +1115,19 @@ def api_live_start():
 def api_live_stop():
     set_live(False)
     console_add("живой захват: остановлен")
-    return {"ok": True, "live": False, "auto": False}
+    return {"ok": True, "live": False, "auto": False,
+            "session": session_summary()}
+
+
+@app.get("/api/session/latest")
+def api_session_latest():
+    """Обзор последней записи живой сессии (WAV + wave для навигации)."""
+    return session_public()
+
+
+@app.get("/api/session")
+def api_session_alias():
+    return session_public()
 
 
 @app.post("/api/auto")

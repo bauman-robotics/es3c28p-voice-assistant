@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>I2S · визуализация звука — лог-анализатор</title>
-<link rel="stylesheet" href="/static/app.css?v=20261223c">
+<link rel="stylesheet" href="/static/app.css?v=20261223g">
 </head>
 <body>
 <header>
@@ -19,6 +19,7 @@
   <span class="pill">кадров/с: <b id="ratePill">—</b></span>
   <span class="pill">слот: <b id="slotPill">—</b></span>
   <span class="pill" id="livePill" style="display:none">живой: <b id="liveUp">00:00:00</b> · <b id="liveN">0</b> кадров</span>
+  <span class="pill" id="recPill" style="display:none">запись: <b id="recInfo">—</b></span>
   <a href="http://127.0.0.1:8095/" target="_blank" rel="noopener">супервизор →</a>
 </header>
 
@@ -31,6 +32,7 @@
           <button id="btnLive" class="primary" onclick="liveStart()">▶ Живой захват</button>
           <button id="btnLiveStop" class="danger" onclick="liveStop()" disabled>■ Стоп</button>
           <button id="btnCapture" class="ghost" onclick="capture()">▶ Снять</button>
+          <button id="btnSession" class="ghost" onclick="loadSession()" title="открыть последнюю запись живой сессии">📂 Последняя запись</button>
         </div>
         <div class="form">
           <label>линия данных
@@ -164,6 +166,6 @@
     </div>
   </div>
 </main>
-<script src="/static/app.js?v=20261223c"></script>
+<script src="/static/app.js?v=20261223g"></script>
 </body>
 </html>

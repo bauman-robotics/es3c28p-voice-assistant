@@ -1781,6 +1781,14 @@ def api_save_raw(body: dict = Body(default_factory=dict)):
     return {"ok": True, "source": source, "files": out_files}
 
 
+@app.get("/api/saved/info")
+def api_saved_info():
+    """Абсолютный путь к папке, куда кнопки 💾 WAV/raw складывают файлы."""
+    SAVED_DIR.mkdir(parents=True, exist_ok=True)
+    return {"ok": True, "path": str(SAVED_DIR.resolve()),
+            "relative": "03_gui-i2s_audio/data/saved"}
+
+
 @app.get("/api/saved/{name}")
 def api_saved(name: str):
     if not SAVED_RE.fullmatch(name):

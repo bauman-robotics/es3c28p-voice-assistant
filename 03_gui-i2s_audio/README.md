@@ -345,7 +345,9 @@ logs:
   остальное на частоте захвата.
 
 Ссылки на только что сохранённые файлы появляются под графиком; файлы
-`data/saved/` защищены от ротации. API:
+`data/saved/` защищены от ротации. Рядом с кнопкой **💾 WAV** есть маленькая
+кнопка **📋** — она копирует полный путь к папке `data/saved/` в буфер
+обмена (путь возвращает `GET /api/saved/info`). API:
 `POST /api/save/wav {source:"session"|"latest", start_s, end_s}`,
 `POST /api/save/raw {source, start_s, end_s}`, скачивание —
 `GET /api/saved/<file>`.
@@ -381,6 +383,7 @@ ui:
 | GET | `/api/session/latest` | последняя запись: `wave`, `spectrum`, WAV, метрики для навигации |
 | POST | `/api/save/wav` | `{source:"session"|"latest", start_s, end_s}` — сохранить выбранный участок в `data/saved/` |
 | POST | `/api/save/raw` | `{source, start_s, end_s}` — сохранить raw `.sr` выбранных чанков в `data/saved/` |
+| GET | `/api/saved/info` | абсолютный путь к папке `data/saved/` (для кнопки 📋) |
 | GET | `/api/saved/<name>` | скачать сохранённый WAV/raw |
 | POST | `/api/capture` | `{}` — снять с анализатора; `{file}` — разобрать готовый `.sr` внутри проекта |
 | GET | `/api/history?n=30` | последние захваты (без массивов) |

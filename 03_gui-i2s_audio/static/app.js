@@ -313,6 +313,36 @@ async function saveRaw() {
     }
   } catch (e) { showErr('сохранить raw: нет связи с сервисом'); }
 }
+async function copySavedPath() {
+  try {
+    const r = await j('/api/saved/info');
+    if (!r.ok || !r.path) {
+      showErr('путь к data/saved: ' + (r.detail || 'недоступен'));
+      return;
+    }
+    let copied = false;
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(r.path); copied = true; } catch (e) {}
+    }
+    if (!copied) {
+      const ta = document.createElement('textarea');
+      ta.value = r.path;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try { copied = document.execCommand('copy'); } catch (e) {}
+      ta.remove();
+    }
+    if (copied) {
+      const info = el('copyInfo');
+      if (info) info.textContent = 'папка сохранения: ' + r.path;
+      flashMeta('путь скопирован');
+    } else {
+      showErr('не удалось скопировать путь: ' + r.path);
+    }
+  } catch (e) { showErr('не удалось получить путь к data/saved'); }
+}
 
 /* выбор ширины окна просмотра (мс) и горизонтальная прокрутка окна */
 function setWindowWidth(val) {

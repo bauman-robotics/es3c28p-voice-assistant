@@ -12,6 +12,13 @@ let sessionView = null;
 let zoom = null;          // {i0, i1} — индексы участка в wave
 let zoomDrag = null;      // {x0, x1} — выделение мышью (пиксели canvas)
 let wavePlot = null;      // геометрия графика для мыши/колеса
+// сырые I2S (маркер на WAV-графике, панель вместо спектра)
+let rawOn = false;
+let rawMarker = null;     // {time, viewKey, meta}
+let rawData = null;
+let rawPlot = null;
+let rawHalfFrames = 4;
+let rawSeq = 0;
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({
@@ -142,6 +149,7 @@ function toggleFreeze() {
   } else {
     frozen = false;
     frozenData = null;
+    clearRawMarker();
   }
   zoom = null;
   zoomDrag = null;
@@ -196,6 +204,7 @@ function showLiveView() {
   frozenData = null;
   zoom = null;
   zoomDrag = null;
+  clearRawMarker();
   updateFreezeUi();
   const pill = el('recPill');
   if (pill) pill.style.display = 'none';
@@ -217,6 +226,7 @@ async function loadSession(quiet) {
     frozenData = null;
     zoom = null;
     zoomDrag = null;
+    clearRawMarker();
     updateFreezeUi();
     const player = el('player');
     if (d.wav && d.wav_url) {
@@ -602,6 +612,7 @@ async function capture() {
       body: JSON.stringify({})
     });
     if (r.ok && r.latest) {
+      clearRawMarker();
       applyLatest(r.latest);
       flashMeta('снято');
     } else {
@@ -843,6 +854,23 @@ function drawWave() {
     }
   }
 
+  // маркер сырого I2S (если включён режим и маркер относится к этому кадру/записи)
+  if (rawOn && rawMarker && rawMarker.viewKey === viewKeyOf(data)) {
+    const tm = rawMarker.time * 1000;
+    if (tm >= t0 - 0.0001 && tm <= t1 + 0.0001) {
+      const xp = pad.l + W * (tm - t0) / (tSpan || 1);
+      g.save();
+      g.strokeStyle = '#f0883e';
+      g.lineWidth = 1.5;
+      g.setLineDash([4, 3]);
+      g.beginPath(); g.moveTo(xp, pad.t); g.lineTo(xp, pad.t + H); g.stroke();
+      g.restore();
+      g.fillStyle = '#f0883e';
+      g.font = '10px ui-monospace, monospace';
+      g.fillText('raw', Math.min(xp + 3, pad.l + W - 28), pad.t + 10);
+    }
+  }
+
   // последняя точка
   const lx = x(n - 1), ly = y(drawPts[n - 1]);
   g.beginPath(); g.arc(lx, ly, 3.5, 0, Math.PI * 2);
@@ -984,6 +1012,259 @@ function drawGapbar() {
 }
 
 /* ------------------------------------------------------------------ */
+/* сырые I2S: маркер на WAV-графике и локальный срез линий             */
+/* ------------------------------------------------------------------ */
+function viewKeyOf(d) {
+  if (!d) return '';
+  const isSess = !!(sessionView &&
+    (d === sessionView || (frozen && frozenData === sessionView)));
+  return (isSess ? 'session:' : 'latest:') + (d.id || '');
+}
+function rawMetaForData(d) {
+  const isSess = !!(sessionView &&
+    (d === sessionView || (frozen && frozenData === sessionView)));
+  return {
+    source: isSess ? 'session' : 'latest',
+    session_id: isSess ? d.id : undefined,
+    file: isSess ? undefined : d.file,
+    id: d.id,
+    duration_s: d.duration_s,
+    rate_hz: d.rate_hz,
+    capture_rate_hz: d.capture_rate_hz,
+    bits_per_frame: d.bits_per_frame,
+    slot_bits: d.slot_bits,
+    offset: d.offset,
+    input: d.input,
+    channel_used: d.channel_used,
+    signals: d.signals
+  };
+}
+function drawRawEmpty(text) {
+  const c = el('rawWave');
+  if (!c) return;
+  const {g, w, h} = canvasSetup(c, 210);
+  g.fillStyle = '#8b949e';
+  g.font = '13px sans-serif';
+  g.fillText(text || 'raw недоступен', 16, 32);
+  rawPlot = null;
+}
+function clearRawMarker() {
+  rawMarker = null;
+  rawData = null;
+  rawPlot = null;
+  rawSeq++;
+  if (rawOn) {
+    const rm = el('rawMeta');
+    if (rm) rm.textContent = '—';
+    const hint = el('rawHint');
+    if (hint) hint.textContent = 'кликните по осциллограмме — поставить маркер';
+    drawRawEmpty('кликните по осциллограмме — поставить маркер');
+  }
+}
+function toggleRawView(on) {
+  rawOn = !!on;
+  const spec = el('spec');
+  const rw = el('rawWave');
+  const title = el('specTitle');
+  const sm = el('specMeta');
+  const rm = el('rawMeta');
+  const hint = el('rawHint');
+  const ids = ['btnRawPrev', 'btnRawNext', 'selRawFrames'];
+  if (rawOn) {
+    if (spec) spec.style.display = 'none';
+    if (rw) rw.style.display = 'block';
+    if (title) title.textContent = 'сырые I2S';
+    if (sm) sm.style.display = 'none';
+    if (rm) { rm.style.display = 'inline'; rm.textContent = '—'; }
+    if (hint) {
+      hint.style.display = 'block';
+      hint.textContent = 'кликните по осциллограмме — поставить маркер';
+    }
+    ids.forEach(id => { const x = el(id); if (x) x.style.display = ''; });
+    const sel = el('selRawFrames');
+    if (sel) sel.value = String(rawHalfFrames);
+    if (rawMarker && rawMarker.viewKey === viewKeyOf(graphData())) {
+      fetchRawWindow();
+    } else {
+      rawData = null;
+      drawRawEmpty('кликните по осциллограмме — поставить маркер');
+    }
+  } else {
+    if (spec) spec.style.display = 'block';
+    if (rw) rw.style.display = 'none';
+    if (title) title.textContent = 'спектр';
+    if (sm) sm.style.display = '';
+    if (rm) rm.style.display = 'none';
+    if (hint) { hint.style.display = 'none'; hint.textContent = ''; }
+    ids.forEach(id => { const x = el(id); if (x) x.style.display = 'none'; });
+    rawPlot = null;
+    drawSpec();
+  }
+  drawWave();
+}
+async function fetchRawWindow() {
+  if (!rawOn || !rawMarker) return;
+  const seq = ++rawSeq;
+  const payload = Object.assign({}, rawMarker.meta || {}, {
+    time_s: rawMarker.time,
+    half_frames: rawHalfFrames
+  });
+  try {
+    const r = await j('/api/raw/window', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    });
+    if (seq !== rawSeq) return;
+    if (!r || !r.ok) {
+      rawData = null;
+      const msg = (r && r.detail) || 'raw для этого участка недоступен';
+      const hint = el('rawHint');
+      if (hint) hint.textContent = 'raw: ' + msg;
+      const rm = el('rawMeta');
+      if (rm) rm.textContent = '—';
+      drawRawEmpty(msg);
+      return;
+    }
+    rawData = r;
+    drawRaw();
+  } catch (e) {
+    if (seq !== rawSeq) return;
+    rawData = null;
+    const hint = el('rawHint');
+    if (hint) hint.textContent = 'raw: нет связи с сервисом';
+    drawRawEmpty('raw: нет связи с сервисом');
+  }
+}
+function drawRaw() {
+  const c = el('rawWave');
+  if (!c) return;
+  if (!rawData || !rawData.lines || !rawData.lines.length) {
+    drawRawEmpty('raw недоступен');
+    return;
+  }
+  const lines = rawData.lines;
+  const n = lines[0].bits.length;
+  if (n < 2) { drawRawEmpty('raw пуст'); return; }
+  const {g, w, h} = canvasSetup(c, 210);
+  const pad = {l: 64, r: 12, t: 12, b: 28};
+  const W = w - pad.l - pad.r, H = h - pad.t - pad.b;
+  const cap = Number(rawData.capture_rate_hz) || 0;
+  const markerLoc = Math.max(0, Math.min(n - 1, Number(rawData.marker_local) || 0));
+  const xAt = i => pad.l + W * i / (n - 1);
+  // сетка/ось времени относительно маркера
+  g.strokeStyle = '#232a33'; g.lineWidth = 1;
+  g.fillStyle = '#8b949e'; g.font = '10px ui-monospace, monospace';
+  for (let k = 0; k <= 4; k++) {
+    const xp = pad.l + W * k / 4;
+    g.beginPath(); g.moveTo(xp, pad.t); g.lineTo(xp, pad.t + H); g.stroke();
+    const idx = Math.round((n - 1) * k / 4);
+    let lbl = '—';
+    if (cap > 0) {
+      const us = (idx - markerLoc) / cap * 1e6;
+      lbl = (Math.abs(us) < 0.5 ? '0' :
+             us.toFixed(Math.abs(us) >= 100 ? 0 : 1)) + ' мкс';
+    }
+    const tw = g.measureText(lbl).width;
+    g.fillText(lbl, Math.min(Math.max(xp - tw / 2, pad.l), pad.l + W - tw), pad.t + H + 16);
+  }
+  const colors = {bclk: '#58a6ff', ws: '#d2a8ff', sd: '#3fb950', sd_tx: '#f0883e'};
+  const laneH = H / Math.max(1, lines.length);
+  lines.forEach((line, li) => {
+    const top = pad.t + laneH * li;
+    const yHi = top + 6, yLo = top + laneH - 6;
+    const bits = line.bits;
+    g.fillStyle = colors[line.key] || '#e6edf3';
+    g.font = '10px ui-monospace, monospace';
+    g.fillText((line.label || line.key) + ' D' + line.channel, 4, top + laneH / 2 + 3);
+    g.strokeStyle = '#1f2630';
+    g.beginPath(); g.moveTo(pad.l, top + laneH); g.lineTo(pad.l + W, top + laneH); g.stroke();
+    g.beginPath();
+    let prev = bits[0] ? 1 : 0;
+    g.moveTo(pad.l, prev ? yHi : yLo);
+    for (let i = 1; i < n; i++) {
+      const cur = bits[i] ? 1 : 0;
+      if (cur !== prev) {
+        const x = xAt(i);
+        g.lineTo(x, prev ? yHi : yLo);
+        g.lineTo(x, cur ? yHi : yLo);
+        prev = cur;
+      }
+    }
+    g.lineTo(pad.l + W, prev ? yHi : yLo);
+    g.strokeStyle = colors[line.key] || '#e6edf3';
+    g.lineWidth = 1.2;
+    g.stroke();
+  });
+  // маркер
+  const xm = xAt(markerLoc);
+  g.save();
+  g.strokeStyle = '#f0883e'; g.lineWidth = 1.5; g.setLineDash([4, 3]);
+  g.beginPath(); g.moveTo(xm, pad.t); g.lineTo(xm, pad.t + H); g.stroke();
+  g.restore();
+  g.fillStyle = '#f0883e';
+  g.font = '10px ui-monospace, monospace';
+  g.fillText('маркер', Math.min(xm + 3, pad.l + W - 42), pad.t + 10);
+  rawPlot = {l: pad.l, t: pad.t, w: W, h: H, n: n, markerLocal: markerLoc, cap: cap};
+  const rm = el('rawMeta');
+  if (rm) {
+    rm.textContent = fmtNum(Number(rawData.capture_rate_hz) / 1e6, 1) +
+      ' МГц · ±' + rawData.half_frames + ' кадр. · маркер ' +
+      fmtNum(Number(rawData.marker_audio_time_s) * 1000, 3) + ' мс';
+  }
+  const idx = markerLoc;
+  const levels = lines.map(l => l.label + '=' + ((l.bits[idx] || 0) ? 1 : 0)).join(' ');
+  const lr = (rawData.marker_left !== null && rawData.marker_left !== undefined)
+    ? ' · L=' + rawData.marker_left + ' R=' + rawData.marker_right : '';
+  const fr = (rawData.marker_frame_start_sample !== null &&
+              rawData.marker_frame_start_sample !== undefined)
+    ? ' · кадр raw #' + rawData.marker_frame_start_sample : '';
+  const hint = el('rawHint');
+  if (hint) {
+    hint.textContent = 'маркер: ' + levels + lr + fr +
+      ' · клик по панели — перенести маркер, ◀/▶ — шаг на кадр';
+  }
+}
+function setRawMarkerByWaveIndex(idx) {
+  const d0 = graphData();
+  const full = fullWave();
+  if (!d0 || !full || full.length < 2) return;
+  const dur = Number(d0.duration_s) || 0;
+  const t = dur * idx / (full.length - 1);
+  if (!frozen) ensureFrozenForZoom();
+  const d = graphData() || d0;
+  rawMarker = {time: t, viewKey: viewKeyOf(d), meta: rawMetaForData(d)};
+  const hint = el('rawHint');
+  if (hint) hint.textContent = 'загрузка raw…';
+  fetchRawWindow();
+  drawWave();
+  flashMeta('raw-маркер: ' + fmtNum(t * 1000, 3) + ' мс');
+}
+function setRawMarkerTime(t) {
+  if (!rawMarker) return;
+  const d = graphData();
+  if (d) {
+    const dur = Number(d.duration_s) || 0;
+    if (dur > 0) t = Math.max(0, Math.min(dur, t));
+  }
+  rawMarker.time = t;
+  if (rawOn) fetchRawWindow();
+  drawWave();
+}
+function rawStep(dir) {
+  if (!rawOn || !rawMarker) return;
+  const rate = (rawData && Number(rawData.rate_hz)) ||
+               (graphData() && Number(graphData().rate_hz)) || 0;
+  if (!rate) return;
+  setRawMarkerTime(rawMarker.time + dir / rate);
+}
+function setRawFrames(val) {
+  const v = parseInt(val, 10);
+  if (!isFinite(v)) return;
+  rawHalfFrames = Math.max(1, Math.min(64, v));
+  if (rawOn && rawMarker) fetchRawWindow();
+}
+
+/* ------------------------------------------------------------------ */
 /* консоль                                                             */
 /* ------------------------------------------------------------------ */
 async function refreshConsole() {
@@ -1050,7 +1331,9 @@ window.addEventListener('mouseup', () => {
   if (!wavePlot) { drawWave(); return; }
   const i0 = waveIdxAt(Math.min(dg.x0, dg.x1));
   const i1 = waveIdxAt(Math.max(dg.x0, dg.x1));
-  if (Math.abs(i1 - i0) >= 2) {
+  if (rawOn && !dg.moved) {
+    setRawMarkerByWaveIndex(Math.round((i0 + i1) / 2));
+  } else if (Math.abs(i1 - i0) >= 2) {
     ensureFrozenForZoom();
     zoom = {i0: Math.min(i0, i1), i1: Math.max(i0, i1)};
     flashMeta('выбран участок приближения');
@@ -1091,10 +1374,23 @@ el('wave').addEventListener('wheel', (e) => {
   drawWave();
 }, {passive: false});
 
+el('rawWave').addEventListener('click', (e) => {
+  if (!rawOn || !rawData || !rawPlot) return;
+  const r = el('rawWave').getBoundingClientRect();
+  const x = e.clientX - r.left;
+  const p = rawPlot;
+  if (x < p.l || x > p.l + p.w) return;
+  const frac = (x - p.l) / p.w;
+  const i = frac * (p.n - 1);
+  if (!p.cap) return;
+  setRawMarkerTime(Number(rawData.marker_audio_time_s) +
+                   (i - p.markerLocal) / p.cap);
+});
 window.addEventListener('resize', () => {
   drawWave();
   drawSpec();
   drawGapbar();
+  if (rawOn) drawRaw();
 });
 
 updateFreezeUi();

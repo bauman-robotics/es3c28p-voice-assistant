@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>I2S · визуализация звука — лог-анализатор</title>
-<link rel="stylesheet" href="/static/app.css?v=20261223m">
+<link rel="stylesheet" href="/static/app.css?v=20261223o">
 </head>
 <body>
 <header>
@@ -154,6 +154,7 @@
                   data-tip="Сбросить приближение: показать всё окно. Также работает двойной клик по графику. Заморозка при этом остаётся">⤢ весь</button>
           <button id="btnFreeze" class="mini ghost" onclick="toggleFreeze()"
                   data-tip="Заморозить график: новые кадры продолжают идти, метрики обновляются, а картинка не меняется. Повторное нажатие — продолжить">❄ пауза</button>
+          <label class="chk" data-tip="Сырые I2S: клик по осциллограмме ставит маркер, вместо спектра показываются BCLK/WS/SD/SD_TX на частоте захвата вокруг выбранного I2S-кадра"><input type="checkbox" id="cbRaw" onchange="toggleRawView(this.checked)"> сырые I2S</label>
           <span class="muted" id="waveMeta" style="margin-right:0">—</span>
         </div>
         <canvas id="wave" data-tip="График: тяните мышью — выделить участок приближения; колесо — зум; двойной клик — показать весь кадр/запись"></canvas>
@@ -186,9 +187,28 @@
         <div class="muted" id="savedInfo" style="margin-top:4px"></div>
         <div class="muted" id="copyInfo" style="margin-top:2px"></div>
       </div>
-      <div class="card spec">
-        <div class="head"><span class="muted">спектр</span><span class="muted" id="specMeta" style="margin-right:0">—</span></div>
+      <div class="card spec" id="specCard">
+        <div class="head">
+          <span class="muted" id="specTitle">спектр</span>
+          <span class="muted" id="specMeta" style="margin-right:0">—</span>
+          <span class="muted" id="rawMeta" style="margin-right:0;display:none">—</span>
+          <button id="btnRawPrev" class="mini ghost" onclick="rawStep(-1)" style="display:none"
+                  data-tip="Сдвинуть raw-маркер на один I2S-кадр назад">◀</button>
+          <button id="btnRawNext" class="mini ghost" onclick="rawStep(1)" style="display:none"
+                  data-tip="Сдвинуть raw-маркер на один I2S-кадр вперёд">▶</button>
+          <select id="selRawFrames" onchange="setRawFrames(this.value)" style="display:none"
+                  data-tip="Сколько I2S-кадров показывать слева и справа от маркера">
+            <option value="1">±1 кадр</option>
+            <option value="2">±2 кадра</option>
+            <option value="4" selected>±4 кадра</option>
+            <option value="8">±8 кадров</option>
+            <option value="16">±16 кадров</option>
+            <option value="32">±32 кадра</option>
+          </select>
+        </div>
         <canvas id="spec" data-tip="Спектр текущего участка/записи (0…8 кГц)"></canvas>
+        <canvas id="rawWave" style="display:none" data-tip="Сырые уровни I2S на частоте захвата вокруг маркера; клик — перенести маркер"></canvas>
+        <div class="muted" id="rawHint" style="display:none;margin-top:4px"></div>
       </div>
       <div class="card console">
         <div class="head"><span class="muted">консоль</span>
@@ -200,6 +220,6 @@
   </div>
 </main>
 <div id="tip" class="tip" hidden></div>
-<script src="/static/app.js?v=20261223m"></script>
+<script src="/static/app.js?v=20261223o"></script>
 </body>
 </html>

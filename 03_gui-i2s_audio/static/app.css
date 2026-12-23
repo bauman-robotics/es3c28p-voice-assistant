@@ -39,6 +39,10 @@ canvas{width:100%;display:block}
 #wave{flex:1 1 auto;min-height:130px;height:auto}
 #gapbar{height:18px;margin-top:4px}
 #spec{height:160px}
+#rawWave{height:210px}
+.chk{display:inline-flex;align-items:center;gap:4px;color:var(--dim);font-size:12px;
+     white-space:nowrap;cursor:pointer}
+.chk input{accent-color:var(--accent);margin:0}
 #console{flex:1 1 auto;min-height:70px;overflow:auto;margin:0;white-space:pre-wrap;
          font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;background:#0d1117;
          border:1px solid var(--line);border-radius:8px;padding:8px;

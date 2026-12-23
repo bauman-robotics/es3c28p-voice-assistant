@@ -1238,16 +1238,104 @@ def _sr_info(path: Path) -> dict:
         parts.sort(key=lambda n: int(n.rsplit("-", 1)[1]))
         if not parts:
             raise ValueError(f"не найдены файлы данных {capturefile}-*")
-        n_bytes = sum(zf.getinfo(n).file_size for n in parts)
+        part_sizes = {n: int(zf.getinfo(n).file_size) for n in parts}
+        n_bytes = sum(part_sizes.values())
+        probes: dict[int, str] = {}
+        for k, v in dev.items():
+            m = re.fullmatch(r"probe(\d+)", k)
+            if m:
+                probes[int(m.group(1))] = str(v).strip()
     return {
         "metadata": meta_text,
         "version": version,
         "capturefile": capturefile,
         "unitsize": unitsize,
         "parts": parts,
+        "part_sizes": part_sizes,
+        "probes": probes,
         "samples": n_bytes // unitsize,
         "rate": _parse_samplerate(dev.get("samplerate") or ""),
     }
+
+
+def _load_sr_slice(path: Path, start: int, count: int,
+                   want: set | None = None) -> dict:
+    """Прочитать только локальный срез .sr (сжатые части распаковываются по
+    необходимости). Возвращает сырые слова и нужные логические каналы."""
+    info = _sr_info(path)
+    u = int(info["unitsize"])
+    n_total = int(info["samples"])
+    i0 = max(0, min(int(start), n_total))
+    i1 = max(i0, min(int(start) + int(count), n_total))
+    if i1 <= i0:
+        return {"rate": info["rate"], "channels": {},
+                "words": np.array([], dtype=np.uint16), "start": i0,
+                "samples": 0, "unitsize": u, "probes": info["probes"]}
+    with zipfile.ZipFile(path) as zf:
+        pos = 0
+        chunks = []
+        b0, b1 = i0 * u, i1 * u
+        for part in info["parts"]:
+            size = int(info["part_sizes"].get(part, zf.getinfo(part).file_size))
+            p0, p1 = pos, pos + size
+            pos = p1
+            a, b = max(b0, p0), min(b1, p1)
+            if a >= b:
+                continue
+            raw_part = zf.read(part)
+            chunks.append(raw_part[a - p0:b - p0])
+    raw = b"".join(chunks)
+    dtype = {1: "<u1", 2: "<u2", 4: "<u4"}[u]
+    words = np.frombuffer(raw, dtype=dtype)
+    channels: dict[int, np.ndarray] = {}
+    for probe, cname in info["probes"].items():
+        try:
+            key: int | str = int(cname)
+        except ValueError:
+            key = cname
+        if want is not None and key not in want:
+            continue
+        channels[key] = ((words >> (probe - 1)) & 1).astype(np.uint8)
+    return {"rate": info["rate"], "channels": channels, "words": words,
+            "start": i0, "samples": int(words.size), "unitsize": u,
+            "probes": info["probes"]}
+
+
+def _frames_from_bits(channels: dict, bclk_ch: int, ws_ch: int,
+                      data_ch: int, ws_left: int, bits_per_frame: int,
+                      slot_bits: int, offset: int) -> list[dict]:
+    """Декодировать L/R слова для полных WS-кадров внутри локального среза."""
+    if bclk_ch not in channels or ws_ch not in channels or data_ch not in channels:
+        return []
+    bclk = channels[bclk_ch]
+    ws = channels[ws_ch]
+    data = channels[data_ch]
+    if bclk.size < 2 or ws.size < 2:
+        return []
+    rise = np.flatnonzero((bclk[1:] == 1) & (bclk[:-1] == 0)) + 1
+    starts = np.flatnonzero((ws[1:] == ws_left) & (ws[:-1] != ws_left)) + 1
+    if rise.size < 16 or starts.size < 2:
+        return []
+    weights = (1 << np.arange(15, -1, -1)).astype(np.int32)
+    frames: list[dict] = []
+    for k in range(starts.size - 1):
+        i0, i1 = int(starts[k]), int(starts[k + 1])
+        p0 = int(np.searchsorted(rise, i0))
+        p1 = int(np.searchsorted(rise, i1))
+        if p1 - p0 != int(bits_per_frame):
+            continue
+        def word(base: int) -> int:
+            if base < 0 or base + 16 > rise.size:
+                return 0
+            b = data[rise[base:base + 16]].astype(np.int32)
+            v = int((b * weights).sum())
+            return v - 0x10000 if v & 0x8000 else v
+        frames.append({
+            "start": i0, "end": i1,
+            "left": word(p0 + int(offset)),
+            "right": word(p0 + int(slot_bits) + int(offset)),
+        })
+    return frames
 
 
 def _slice_sr_file(src: Path, dst: Path, frac0: float, frac1: float) -> dict:
@@ -1779,6 +1867,186 @@ def api_save_raw(body: dict = Body(default_factory=dict)):
     console_add(f"сохранено raw-файлов: {len(out_files)} ({base}, "
                 f"обрезано: {trimmed_count})")
     return {"ok": True, "source": source, "files": out_files}
+
+
+def _as_int(v, default=None):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+@app.post("/api/raw/window")
+def api_raw_window(body: dict = Body(default_factory=dict)):
+    """Сырой срез I2S-линий вокруг выбранного времени WAV-графика.
+
+    Читает только локальные части .sr (не весь 20-с поток) и возвращает
+    уровни BCLK/WS/SD/SD_TX на частоте захвата, границы/слова кадров и
+    значение в маркере.
+    """
+    source = str(body.get("source") or "latest")
+    try:
+        time_s = float(body.get("time_s") or 0.0)
+        half_frames = max(1, min(int(body.get("half_frames") or 4), 64))
+    except (TypeError, ValueError):
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "detail": "плохие time_s/half_frames"})
+    with S.lock:
+        sess = dict(S.session) if S.session else None
+        latest = dict(S.latest) if S.latest else None
+    base = "latest"
+    raw_file_value = None
+    local_time = 0.0
+    chunk_dur = 0.0
+    marker_audio_time = time_s
+    if source == "session":
+        s = sess
+        if not s:
+            return JSONResponse(status_code=400,
+                                content={"ok": False, "detail": "нет записи"})
+        sid = body.get("session_id")
+        if sid and str(sid) != str(s.get("id")):
+            return JSONResponse(status_code=409,
+                                content={"ok": False,
+                                         "detail": "открытая запись уже не является последней"})
+        chosen = None
+        for rf in s.get("raw_files") or []:
+            if not isinstance(rf, dict):
+                continue
+            a = float(rf.get("at_s") or 0.0)
+            d = float(rf.get("duration_s") or 0.0)
+            if d > 0 and a <= time_s < a + d:
+                chosen = (rf, a, d)
+                break
+        if not chosen:
+            return JSONResponse(status_code=409,
+                                content={"ok": False,
+                                         "detail": "в этой точке разрыв между чанками — raw недоступен"})
+        rf, at_s, chunk_dur = chosen
+        raw_file_value = rf.get("file")
+        local_time = max(0.0, time_s - at_s)
+        base = str(s.get("id") or "session")
+        audio_rate = float(s.get("rate_hz") or 0.0)
+        input_line = str(s.get("input") or "sd")
+        signals = s.get("signals") or {}
+        bits_per_frame = int(s.get("bits_per_frame") or 0)
+        slot_bits = int(s.get("slot_bits") or 0)
+        offset = _as_int(s.get("offset"), 1)
+        channel_used = s.get("channel_used")
+    else:
+        if not latest:
+            return JSONResponse(status_code=400,
+                                content={"ok": False, "detail": "нет захвата"})
+        raw_file_value = body.get("file") or latest.get("file")
+        def pick(key, default=None):
+            if body.get(key) not in (None, ""):
+                return body.get(key)
+            return latest.get(key, default)
+        chunk_dur = float(pick("duration_s", 0.0) or 0.0)
+        local_time = max(0.0, min(time_s, chunk_dur if chunk_dur > 0 else time_s))
+        audio_rate = float(pick("rate_hz", 0.0) or 0.0)
+        input_line = str(pick("input", "sd") or "sd")
+        signals = pick("signals", {}) or {}
+        bits_per_frame = int(pick("bits_per_frame", 0) or 0)
+        slot_bits = int(pick("slot_bits", 0) or 0)
+        offset = _as_int(pick("offset", 1), 1)
+        channel_used = pick("channel_used")
+        base = f"latest_{latest.get('id', 0)}"
+    if not raw_file_value:
+        return JSONResponse(status_code=404,
+                            content={"ok": False, "detail": "у этого захвата нет raw"})
+    try:
+        path = _resolve_sr_file(str(raw_file_value))
+        info = _sr_info(path)
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse(status_code=404,
+                            content={"ok": False, "detail": str(e)})
+    capture_rate = float(info["rate"])
+    if capture_rate <= 0 or audio_rate <= 0:
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "detail": "неизвестна частота"})
+    raw_period = capture_rate / audio_rate
+    n_total = int(info["samples"])
+    if n_total <= 0:
+        return JSONResponse(status_code=404,
+                            content={"ok": False, "detail": "raw пуст"})
+    est = int(round(local_time * capture_rate))
+    est = max(0, min(est, n_total - 1))
+    sig = signals or ((CFG.get("analyzer") or {}).get("signals") or {})
+    keys = ("bclk", "ws", "sd", "sd_tx")
+    line_names = {"bclk": "BCLK", "ws": "WS", "sd": "SD", "sd_tx": "SD TX"}
+    line_channels: dict[str, int] = {}
+    for key in keys:
+        ch = _as_int(sig.get(key))
+        if ch is not None:
+            line_channels[key] = ch
+    if not line_channels:
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "detail": "в конфиге нет линий I2S"})
+    want = set(line_channels.values())
+    margin_frames = half_frames + 2
+    pre_start = max(0, est - int(round(margin_frames * raw_period)))
+    pre_count = min(n_total - pre_start,
+                    int(round((2 * margin_frames + 1) * raw_period)) + 8)
+    pre = _load_sr_slice(path, pre_start, pre_count, want=want)
+    ws_ch = line_channels.get("ws")
+    ws_left = int(body.get("ws_left_level")
+                  if body.get("ws_left_level") is not None
+                  else ((CFG.get("analyzer") or {}).get("ws_left_level") or 0))
+    marker_global = est
+    if ws_ch is not None and ws_ch in pre["channels"]:
+        starts = _level_starts(pre["channels"][ws_ch], ws_left)
+        if starts.size:
+            target = est - pre_start
+            k = int(np.argmin(np.abs(starts.astype(np.int64) - target)))
+            marker_global = pre_start + int(starts[k])
+    radius = half_frames * raw_period
+    f0 = max(pre_start, int(round(marker_global - radius)))
+    f1 = min(pre_start + int(pre["samples"]),
+             int(round(marker_global + radius)) + 1)
+    if f1 <= f0:
+        return JSONResponse(status_code=404,
+                            content={"ok": False, "detail": "пустой raw-срез"})
+    a, b = f0 - pre_start, f1 - pre_start
+    channels_final = {k: v[a:b] for k, v in pre["channels"].items()}
+    words_final = pre["words"][a:b]
+    marker_local = max(0, min(int(marker_global - f0), int(words_final.size) - 1))
+    lines_out = []
+    for key in keys:
+        ch = line_channels.get(key)
+        if ch is None or ch not in channels_final:
+            continue
+        bits = channels_final[ch]
+        lines_out.append({
+            "key": key, "label": line_names[key], "channel": ch,
+            "bits": bits.astype(int).tolist(),
+        })
+    frames = _frames_from_bits(
+        channels_final, line_channels.get("bclk"), line_channels.get("ws"),
+        line_channels.get("sd_tx" if input_line == "sd_tx" else "sd"),
+        ws_left, bits_per_frame, slot_bits, offset)
+    marker_frame = None
+    for fr in frames:
+        if fr["start"] <= marker_local < fr["end"]:
+            marker_frame = fr
+            break
+    if marker_frame is None and frames:
+        marker_frame = min(frames, key=lambda fr: abs(fr["start"] - marker_local))
+    return {
+        "ok": True, "source": source, "file": str(path),
+        "capture_rate_hz": capture_rate, "rate_hz": audio_rate,
+        "half_frames": half_frames, "bits_per_frame": bits_per_frame,
+        "slot_bits": slot_bits, "offset": offset, "input": input_line,
+        "channel_used": channel_used,
+        "window_start_sample": f0, "window_samples": int(words_final.size),
+        "marker_sample": marker_global, "marker_local": marker_local,
+        "marker_audio_time_s": marker_audio_time,
+        "marker_word": int(words_final[marker_local]),
+        "marker_left": marker_frame["left"] if marker_frame else None,
+        "marker_right": marker_frame["right"] if marker_frame else None,
+        "marker_frame_start_sample": (f0 + marker_frame["start"]) if marker_frame else None,
+        "lines": lines_out, "frames": frames,
+    }
 
 
 @app.get("/api/saved/info")

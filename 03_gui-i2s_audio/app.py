@@ -59,7 +59,7 @@ DEFAULT_CFG = {
     "analyzer": {
         "samplerate": 8000000,
         "duration_s": 0.1,
-        "signals": {"bclk": 4, "ws": 5, "sd": 8, "sd_tx": 9},
+        "signals": {"bclk": 4, "ws": 5, "sd": 8, "es8311_adc": 6, "sd_tx": 9},
         "input": "sd",
         "ws_left_level": 0,
         "channel": "auto",
@@ -89,8 +89,9 @@ CONFIG_HEADER = """# Настройки окна визуализации I2S (0
 #   bclk   — такт I2S (PB3)
 #   ws     — выбор канала L/R (PA15)
 #   sd     — данные микрофона INMP441 (PB4)
+#   es8311_adc — выход ADC ES8311 (D6), можно null
 #   sd_tx  — данные на кодек ES8311 (PB5), можно null
-# input: sd | sd_tx — какую линию данных декодировать.
+# input: sd | sd_tx | es8311_adc — какую линию данных декодировать.
 # channel: auto | left | right, offset: auto | 0..3.
 # Файл сохраняется из интерфейса; комментарии в теле не сохраняются.
 #
@@ -796,15 +797,24 @@ def _chan_num(v) -> int | None:
     return n
 
 
+def input_data_key(inp: str) -> str:
+    """Ключ signals для выбранной входной линии (sd/sd_tx/es8311_adc)."""
+    if inp == "sd_tx":
+        return "sd_tx"
+    if inp == "es8311_adc":
+        return "es8311_adc"
+    return "sd"
+
+
 def signal_channels(cfg: dict | None = None) -> list[int]:
     sig = ((cfg or CFG).get("analyzer") or {}).get("signals") or {}
     out: list[int] = []
     a = (cfg or CFG).get("analyzer") or {}
     keys = ["bclk", "ws"]
     inp = str(a.get("input") or "sd")
-    keys.append("sd_tx" if inp == "sd_tx" else "sd")
-    # остальные линии (вторая SD) тоже снимаем, если заданы
-    keys.extend(k for k in ("sd", "sd_tx") if k not in keys)
+    keys.append(input_data_key(inp))
+    # остальные линии (вторая SD/ADC) тоже снимаем, если заданы
+    keys.extend(k for k in ("sd", "sd_tx", "es8311_adc") if k not in keys)
     for k in keys:
         try:
             n = _chan_num(sig.get(k))
@@ -820,7 +830,7 @@ def decode_channels(cfg: dict | None = None) -> set[int]:
     a = (cfg or CFG).get("analyzer") or {}
     sig = a.get("signals") or {}
     inp = str(a.get("input") or "sd")
-    keys = ["bclk", "ws", "sd_tx" if inp == "sd_tx" else "sd"]
+    keys = ["bclk", "ws", input_data_key(inp)]
     out: set[int] = set()
     for k in keys:
         try:
@@ -975,7 +985,7 @@ def decode_i2s(channels: dict, sr: float, cfg: dict) -> dict:
     a = cfg.get("analyzer") or {}
     sig = a.get("signals") or {}
     inp = str(a.get("input") or "sd")
-    key = "sd_tx" if inp == "sd_tx" else "sd"
+    key = input_data_key(inp)
     try:
         bclk_n = _chan_num(sig.get("bclk"))
         ws_n = _chan_num(sig.get("ws"))
@@ -1575,8 +1585,8 @@ def api_config(body: dict = Body(default_factory=dict)):
     try:
         a = CFG.setdefault("analyzer", {})
         if "input" in body:
-            if body["input"] not in ("sd", "sd_tx"):
-                raise ValueError("input: sd | sd_tx")
+            if body["input"] not in ("sd", "sd_tx", "es8311_adc"):
+                raise ValueError("input: sd | sd_tx | es8311_adc")
             a["input"] = body["input"]
         if "channel" in body:
             if body["channel"] not in ("auto", "left", "right"):
@@ -1599,7 +1609,7 @@ def api_config(body: dict = Body(default_factory=dict)):
             a["ws_left_level"] = 1 if int(body["ws_left_level"]) else 0
         if "signals" in body and isinstance(body["signals"], dict):
             sig = a.setdefault("signals", {})
-            for k in ("bclk", "ws", "sd", "sd_tx"):
+            for k in ("bclk", "ws", "sd", "sd_tx", "es8311_adc"):
                 if k not in body["signals"]:
                     continue
                 v = body["signals"][k]
@@ -1976,8 +1986,9 @@ def api_raw_window(body: dict = Body(default_factory=dict)):
     est = int(round(local_time * capture_rate))
     est = max(0, min(est, n_total - 1))
     sig = signals or ((CFG.get("analyzer") or {}).get("signals") or {})
-    keys = ("bclk", "ws", "sd", "sd_tx")
-    line_names = {"bclk": "BCLK", "ws": "WS", "sd": "SD", "sd_tx": "SD TX"}
+    keys = ("bclk", "ws", "sd", "es8311_adc", "sd_tx")
+    line_names = {"bclk": "BCLK", "ws": "WS", "sd": "SD",
+                  "es8311_adc": "ES8311 ADC", "sd_tx": "SD TX"}
     line_channels: dict[str, int] = {}
     for key in keys:
         ch = _as_int(sig.get(key))
@@ -2026,7 +2037,7 @@ def api_raw_window(body: dict = Body(default_factory=dict)):
         })
     frames = _frames_from_bits(
         channels_final, line_channels.get("bclk"), line_channels.get("ws"),
-        line_channels.get("sd_tx" if input_line == "sd_tx" else "sd"),
+        line_channels.get(input_data_key(input_line)),
         ws_left, bits_per_frame, slot_bits, offset)
     marker_frame = None
     for fr in frames:

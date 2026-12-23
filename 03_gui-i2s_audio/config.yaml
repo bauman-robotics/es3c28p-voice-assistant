@@ -13,8 +13,9 @@ analyzer:
     bclk: 4                       # PB3  I2S3_BCLK
     ws: 5                         # PA15 I2S3_WS / LRCLK
     sd: 8                         # PB4  INMP441 SD (микрофон, I2S3ext)
+    es8311_adc: 6                 # D6   ES8311 ADC DO (микрофон ES8311), можно null
     sd_tx: 9                      # PB5  ES8311 DI (динамик/тон), можно null
-  input: sd                       # sd | sd_tx — какую линию данных декодировать
+  input: sd                       # sd | sd_tx | es8311_adc — какую линию данных декодировать
   ws_left_level: 0                # 0: левый канал при WS=0 (INMP441 L/R=GND)
   channel: auto                   # auto | left | right
   offset: auto                    # auto | 0..3 — сдвиг начала слота после фронта WS

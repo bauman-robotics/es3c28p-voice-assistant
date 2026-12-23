@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>I2S · визуализация звука — лог-анализатор</title>
-<link rel="stylesheet" href="/static/app.css?v=20261223q">
+<link rel="stylesheet" href="/static/app.css?v=20261223r">
 </head>
 <body>
 <header>
@@ -40,10 +40,11 @@
                   data-tip="Открыть последнюю запись живой сессии (WAV и навигацию по ней). Недоступно во время живой записи.">📂 Последняя запись</button>
         </div>
         <div class="form">
-          <label data-tip="Какая линия данных анализатора декодируется. sd — микрофон INMP441, sd_tx — выход ES8311/динамик. Сохраняется в config.yaml.">линия данных
+          <label data-tip="Какая линия данных анализатора декодируется. sd — микрофон INMP441 (D8), es8311_adc — АЦП/микрофон ES8311 (D6), sd_tx — выход ES8311/динамик (D9). Сохраняется в config.yaml.">линия данных
             <select id="selInput" onchange="applyCfg({input:this.value})"
-                    data-tip="Выбрать линию данных для декодирования: sd — микрофон (INMP441), sd_tx — линия ES8311/динамик. Сохраняется в config.yaml.">
+                    data-tip="Выбрать линию данных для декодирования: sd — микрофон INMP441 (D8), es8311_adc — АЦП ES8311 (D6), sd_tx — выход ES8311/динамик (D9). Сохраняется в config.yaml.">
               <option value="sd">микрофон (sd)</option>
+              <option value="es8311_adc">ES8311 ADC (D6)</option>
               <option value="sd_tx">динамик (sd_tx)</option>
             </select>
           </label>
@@ -236,6 +237,6 @@
   </div>
 </main>
 <div id="tip" class="tip" hidden></div>
-<script src="/static/app.js?v=20261223q"></script>
+<script src="/static/app.js?v=20261223r"></script>
 </body>
 </html>

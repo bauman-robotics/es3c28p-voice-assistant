@@ -1176,7 +1176,8 @@ function drawRaw() {
     const tw = g.measureText(lbl).width;
     g.fillText(lbl, Math.min(Math.max(xp - tw / 2, pad.l), pad.l + W - tw), pad.t + H + 16);
   }
-  const colors = {bclk: '#58a6ff', ws: '#d2a8ff', sd: '#3fb950', sd_tx: '#f0883e'};
+  const colors = {bclk: '#58a6ff', ws: '#d2a8ff', sd: '#3fb950',
+    es8311_adc: '#f778ba', sd_tx: '#f0883e'};
   const laneH = H / Math.max(1, lines.length);
   lines.forEach((line, li) => {
     const top = pad.t + laneH * li;

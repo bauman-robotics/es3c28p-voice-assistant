@@ -82,6 +82,14 @@ audio{width:100%;height:34px;margin-top:2px}
 .winbar input[type=range]:disabled{opacity:.45;cursor:default}
 #winRange{white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px}
 a{color:var(--link)}
+/* всплывающие подсказки (как в 04_gui-i2c) */
+.tip{position:fixed;z-index:99;pointer-events:none;background:#1c232c;border:1px solid #30363d;
+     border-radius:6px;padding:5px 8px;font-size:11.5px;line-height:1.35;color:var(--fg);
+     max-width:300px;box-shadow:0 8px 22px rgba(0,0,0,.5);opacity:0;transition:opacity .1s;
+     white-space:pre-line}
+.tip.show{opacity:1}
+[data-tip]{cursor:help}
+select[data-tip],button[data-tip],input[type=range][data-tip]{cursor:pointer}
 @media(max-width:1023px){
   body{overflow:auto}
   main{display:block;padding:8px}

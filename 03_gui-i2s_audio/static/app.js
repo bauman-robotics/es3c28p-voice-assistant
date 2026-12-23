@@ -60,6 +60,53 @@ function flashMeta(text) {
   flashMeta.t = setTimeout(() => { if (e.textContent === text) e.textContent = ''; }, 2500);
 }
 
+/* всплывающие подсказки (как в 04_gui-i2c) */
+function initTips() {
+  const tip = el('tip');
+  if (!tip) return;
+  let current = null;
+  const place = (target) => {
+    const r = target.getBoundingClientRect();
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let left = r.left;
+    let top = r.bottom + 6;
+    if (left + tw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - tw - 8);
+    if (top + th > window.innerHeight - 8) top = Math.max(8, r.top - th - 6);
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  };
+  const show = (target) => {
+    // title тоже понимаем и убираем, чтобы не всплывало системное
+    const native = target.getAttribute('title');
+    let text = target.getAttribute('data-tip');
+    if (!text && native) {
+      text = native;
+      target.setAttribute('data-tip', native);
+    }
+    if (native) target.removeAttribute('title');
+    if (!text) return;
+    current = target;
+    tip.textContent = text;
+    tip.hidden = false;
+    requestAnimationFrame(() => { place(target); tip.classList.add('show'); });
+  };
+  const hide = () => {
+    current = null;
+    tip.classList.remove('show');
+    tip.hidden = true;
+  };
+  document.addEventListener('mouseover', (e) => {
+    const target = e.target.closest('[data-tip],[title]');
+    if (target && target !== current) show(target);
+  });
+  document.addEventListener('mouseout', (e) => {
+    const target = e.target.closest('[data-tip],[title]');
+    if (target && !target.contains(e.relatedTarget)) hide();
+  });
+  document.addEventListener('scroll', () => { if (current) place(current); }, true);
+  document.addEventListener('mousedown', hide);
+}
+
 /* ------------------------------------------------------------------ */
 /* заморозка графика и приближение участка                             */
 /* ------------------------------------------------------------------ */
@@ -525,7 +572,7 @@ async function capture() {
   } finally {
     busy = false;
     el('btnCapture').disabled = liveState.live;
-    el('btnCapture').textContent = '▶ Снять';
+    el('btnCapture').textContent = '▶ Снять (1 кадр)';
   }
 }
 
@@ -1014,6 +1061,7 @@ window.addEventListener('resize', () => {
 
 updateFreezeUi();
 
+initTips();
 loadStatus();
 pollLatest();
 refreshConsole();

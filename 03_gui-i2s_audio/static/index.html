@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>I2S · визуализация звука — лог-анализатор</title>
-<link rel="stylesheet" href="/static/app.css?v=20261223i">
+<link rel="stylesheet" href="/static/app.css?v=20261223k">
 </head>
 <body>
 <header>
@@ -13,14 +13,15 @@
     <div class="sub">Saleae Logic16 → sigrok → BCLK/WS/SD → осциллограмма и спектр</div>
   </div>
   <div class="spacer"></div>
-  <span class="pill" id="pillState">—</span>
-  <span class="pill">анализатор: <b id="anaState">—</b></span>
-  <span class="pill">источник: <b id="srcPill">—</b></span>
-  <span class="pill">кадров/с: <b id="ratePill">—</b></span>
-  <span class="pill">слот: <b id="slotPill">—</b></span>
-  <span class="pill" id="livePill" style="display:none">живой: <b id="liveUp">00:00:00</b> · <b id="liveN">0</b> кадров</span>
-  <span class="pill" id="recPill" style="display:none">запись: <b id="recInfo">—</b></span>
-  <a href="http://127.0.0.1:8095/" target="_blank" rel="noopener">супервизор →</a>
+  <span class="pill" id="pillState" data-tip="состояние сервиса: работает, ошибка захвата или нет связи">—</span>
+  <span class="pill" data-tip="найден ли лог-анализатор Saleae Logic16 на USB (через супервизор)">анализатор: <b id="anaState">—</b></span>
+  <span class="pill" data-tip="какая линия данных декодируется: sd — микрофон (INMP441), sd_tx — линия ES8311/динамик">источник: <b id="srcPill">—</b></span>
+  <span class="pill" data-tip="частота отсчётов аудио, посчитанная по периоду WS">кадров/с: <b id="ratePill">—</b></span>
+  <span class="pill" data-tip="разрядность слота I2S, определённая по числу BCLK на кадр: 32 BCLK → 16 бит, 64 → 32 бита">слот: <b id="slotPill">—</b></span>
+  <span class="pill" id="livePill" style="display:none" data-tip="идёт живой захват: время сессии и число принятых чанков">живой: <b id="liveUp">00:00:00</b> · <b id="liveN">0</b> кадров</span>
+  <span class="pill" id="recPill" style="display:none" data-tip="открыта запись живой сессии: длительность и число чанков; кнопка «Последняя запись» открывает её снова">запись: <b id="recInfo">—</b></span>
+  <a href="http://127.0.0.1:8095/" target="_blank" rel="noopener"
+     data-tip="открыть окно супервизора :8095 — запуск/остановка сервиса, лог-анализатора и плат">супервизор →</a>
 </header>
 
 <main>
@@ -29,27 +30,34 @@
       <div class="card">
         <div class="head"><span class="muted">захват</span><span class="muted" id="capMeta"></span></div>
         <div class="actions">
-          <button id="btnLive" class="primary" onclick="liveStart()">▶ Живой захват</button>
-          <button id="btnLiveStop" class="danger" onclick="liveStop()" disabled>■ Стоп</button>
-          <button id="btnCapture" class="ghost" onclick="capture()">▶ Снять</button>
-          <button id="btnSession" class="ghost" onclick="loadSession()" title="открыть последнюю запись живой сессии">📂 Последняя запись</button>
+          <button id="btnLive" class="primary" onclick="liveStart()"
+                  data-tip="Живой захват: непрерывно повторять захват чанками, пока не нажата кнопка Стоп. Все чанки пишутся в одну запись сессии; по Стоп она сохраняется в WAV.">▶ Живой захват</button>
+          <button id="btnLiveStop" class="danger" onclick="liveStop()" disabled
+                  data-tip="Остановить живой захват, дождаться завершения текущего чанка и сохранить запись сессии в session_*.wav">■ Стоп</button>
+          <button id="btnCapture" class="ghost" onclick="capture()"
+                  data-tip="Снять — один разовый захват одного окна (размер чанка) с анализатора. Это не живой режим: снимает один кадр и показывает его. Для непрерывной записи используйте «Живой захват».">▶ Снять (1 кадр)</button>
+          <button id="btnSession" class="ghost" onclick="loadSession()"
+                  data-tip="Открыть последнюю запись живой сессии (WAV и навигацию по ней). Недоступно во время живой записи.">📂 Последняя запись</button>
         </div>
         <div class="form">
-          <label>линия данных
-            <select id="selInput" onchange="applyCfg({input:this.value})">
+          <label data-tip="Какая линия данных анализатора декодируется. sd — микрофон INMP441, sd_tx — выход ES8311/динамик. Сохраняется в config.yaml.">линия данных
+            <select id="selInput" onchange="applyCfg({input:this.value})"
+                    data-tip="Выбрать линию данных для декодирования: sd — микрофон (INMP441), sd_tx — линия ES8311/динамик. Сохраняется в config.yaml.">
               <option value="sd">микрофон (sd)</option>
               <option value="sd_tx">динамик (sd_tx)</option>
             </select>
           </label>
-          <label>канал
-            <select id="selChannel" onchange="applyCfg({channel:this.value})">
+          <label data-tip="Какой канал I2S брать: авто выбирает канал с сигналом (у INMP441 левый, правый нулевой)">канал
+            <select id="selChannel" onchange="applyCfg({channel:this.value})"
+                    data-tip="Какой канал I2S брать: auto — выбрать канал с сигналом, left/right — принудительно левый/правый">
               <option value="auto">авто</option>
               <option value="left">левый</option>
               <option value="right">правый</option>
             </select>
           </label>
-          <label>сдвиг (offset)
-            <select id="selOffset" onchange="applyCfg({offset:this.value})">
+          <label data-tip="Сдвиг начала слота от фронта WS. Для I2S Philips обычно 1; авто пробует 0..3 и выбирает по гладкости">сдвиг (offset)
+            <select id="selOffset" onchange="applyCfg({offset:this.value})"
+                    data-tip="Сдвиг начала слота от фронта WS (авто пробует 0..3). Для I2S Philips правильный сдвиг обычно 1">
               <option value="auto">авто</option>
               <option value="0">0</option>
               <option value="1">1</option>
@@ -57,16 +65,18 @@
               <option value="3">3</option>
             </select>
           </label>
-          <label>частота захвата
-            <select id="selRate" onchange="applyCfg({samplerate:parseInt(this.value)})">
+          <label data-tip="Частота дискретизации лог-анализатора. 8 МГц хватает для BCLK ~1.07 МГц; 20-с окно при 8 МГц ≈ 320 МБ .sr">частота захвата
+            <select id="selRate" onchange="applyCfg({samplerate:parseInt(this.value)})"
+                    data-tip="Частота дискретизации Saleae Logic16. 8 МГц хватает для I2S BCLK ~1.07 МГц; выше — точнее фронты, но больше файл">
               <option value="4000000">4 МГц</option>
               <option value="8000000">8 МГц</option>
               <option value="12000000">12 МГц</option>
               <option value="16000000">16 МГц</option>
             </select>
           </label>
-          <label title="размер одного окна захвата (чанка). 20 с при 8 МГц = ~320 МБ .sr; обновления реже, но меньше разрывов">размер чанка
-            <select id="selDur" onchange="applyCfg({duration_s:parseFloat(this.value)})">
+          <label data-tip="Размер одного окна захвата (чанка), 50 мс…20 с. Больше — меньше разрывов между чанками, но тяжелее .sr и реже обновление живого графика">размер чанка
+            <select id="selDur" onchange="applyCfg({duration_s:parseFloat(this.value)})"
+                    data-tip="Размер одного окна захвата (чанка): 50 мс…20 с. 20 с при 8 МГц — примерно 320 МБ .sr, зато меньше разрывов и склеек">
               <option value="0.05">50 мс</option>
               <option value="0.1">100 мс</option>
               <option value="0.2">200 мс</option>
@@ -78,9 +88,10 @@
               <option value="20">20 с</option>
             </select>
           </label>
-          <label>усиление WAV
+          <label data-tip="Усиление для WAV и прослушивания. Исходные отсчёты графика не меняются">усиление WAV
             <input id="inGain" type="number" min="0.1" max="20" step="0.1" value="1"
-                   onchange="applyCfg({gain:parseFloat(this.value)})">
+                   onchange="applyCfg({gain:parseFloat(this.value)})"
+                   data-tip="Усиление для WAV и прослушивания (0.1…20). На график и метрики не влияет">
           </label>
         </div>
         <div class="muted" id="linesInfo" style="margin-top:8px">—</div>
@@ -89,40 +100,46 @@
       <div class="card">
         <div class="muted" style="margin-bottom:6px">метрики</div>
         <div class="row"><span>источник</span><span id="mSource">—</span></div>
-        <div class="row"><span>частота отсчётов</span><span id="mRate">—</span></div>
-        <div class="row"><span>частота захвата</span><span id="mCap">—</span></div>
-        <div class="row"><span>BCLK / кадр</span><span id="mBits">—</span></div>
-        <div class="row"><span>слот</span><span id="mSlot">—</span></div>
-        <div class="row"><span>сдвиг</span><span id="mOffset">—</span></div>
-        <div class="row"><span>канал</span><span id="mChannel">—</span></div>
-        <div class="row"><span>отсчётов</span><span id="mFrames">—</span></div>
-        <div class="row"><span>длительность</span><span id="mDur">—</span></div>
-        <div class="row"><span>RMS (AC)</span><span id="mRms">—</span></div>
-        <div class="row"><span>пик (AC)</span><span id="mPeak">—</span></div>
-        <div class="row"><span>DC</span><span id="mDc">—</span></div>
-        <div class="row"><span>клиппинг</span><span id="mClip">—</span></div>
-        <div class="row"><span>пик спектра</span><span id="mPeakHz">—</span></div>
-        <div class="row"><span>autocorr</span><span id="mAc">—</span></div>
+        <div class="row" data-tip="Частота отсчётов аудио, посчитанная по периоду WS"><span>частота отсчётов</span><span id="mRate">—</span></div>
+        <div class="row" data-tip="Частота дискретизации лог-анализатора при захвате"><span>частота захвата</span><span id="mCap">—</span></div>
+        <div class="row" data-tip="Сколько BCLK приходится на полный кадр I2S: 32 → 16-битный слот, 64 → 32-битный"><span>BCLK / кадр</span><span id="mBits">—</span></div>
+        <div class="row" data-tip="Разрядность слота I2S"><span>слот</span><span id="mSlot">—</span></div>
+        <div class="row" data-tip="Сдвиг начала слота относительно фронта WS, выбранный декодером"><span>сдвиг</span><span id="mOffset">—</span></div>
+        <div class="row" data-tip="Какой канал I2S реально использован: левый или правый"><span>канал</span><span id="mChannel">—</span></div>
+        <div class="row" data-tip="Количество декодированных отсчётов"><span>отсчётов</span><span id="mFrames">—</span></div>
+        <div class="row" data-tip="Длительность записи/кадра по частоте отсчётов"><span>длительность</span><span id="mDur">—</span></div>
+        <div class="row" data-tip="RMS переменной составляющей (после вычитания DC)"><span>RMS (AC)</span><span id="mRms">—</span></div>
+        <div class="row" data-tip="Максимальная амплитуда переменной составляющей"><span>пик (AC)</span><span id="mPeak">—</span></div>
+        <div class="row" data-tip="Постоянная составляющая (DC); из WAV убирается при remove_dc"><span>DC</span><span id="mDc">—</span></div>
+        <div class="row" data-tip="Доля отсчётов на пределе ±32767 (перегруз)"><span>клиппинг</span><span id="mClip">—</span></div>
+        <div class="row" data-tip="Частота самого сильного пика спектра"><span>пик спектра</span><span id="mPeakHz">—</span></div>
+        <div class="row" data-tip="Автокорреляция соседних отсчётов: близко к 1 — выбранный сдвиг слота гладкий/корректный"><span>autocorr</span><span id="mAc">—</span></div>
       </div>
 
       <div class="card">
         <div class="muted" style="margin-bottom:6px">линии анализатора (config.yaml)</div>
         <div class="form">
-          <label>BCLK <input id="lineBclk" type="number" min="0" max="63"></label>
-          <label>WS <input id="lineWs" type="number" min="0" max="63"></label>
-          <label>SD <input id="lineSd" type="number" min="0" max="63"></label>
-          <label>SD TX <input id="lineSdTx" type="number" min="0" max="63" placeholder="нет"></label>
+          <label data-tip="Канал анализатора для BCLK I2S (D4 → 4), PB3 на STM32">BCLK <input id="lineBclk" type="number" min="0" max="63"
+                    data-tip="Номер канала анализатора для BCLK (например D4 → 4), PB3"></label>
+          <label data-tip="Канал анализатора для WS/LRCLK (D5 → 5), PA15 на STM32">WS <input id="lineWs" type="number" min="0" max="63"
+                    data-tip="Номер канала анализатора для WS/LRCLK (D5 → 5), PA15"></label>
+          <label data-tip="Канал анализатора для данных микрофона INMP441 SD (D8 → 8), PB4">SD <input id="lineSd" type="number" min="0" max="63"
+                    data-tip="Номер канала анализатора для INMP441 SD (D8 → 8), PB4"></label>
+          <label data-tip="Канал данных ES8311 DI (D9 → 9), PB5; пусто — не использовать">SD TX <input id="lineSdTx" type="number" min="0" max="63" placeholder="нет"
+                    data-tip="Номер канала для ES8311 DI (D9 → 9), PB5; пусто — не использовать"></label>
         </div>
         <div class="actions" style="margin-top:8px">
-          <button class="ghost" onclick="applyLines()">применить линии</button>
-          <button class="ghost" onclick="reloadCfg()">перечитать YAML</button>
+          <button class="ghost" onclick="applyLines()"
+                  data-tip="Записать линии BCLK/WS/SD/SD TX в config.yaml; они начнут действовать со следующего захвата">применить линии</button>
+          <button class="ghost" onclick="reloadCfg()"
+                  data-tip="Перечитать config.yaml без перезапуска сервиса. Живой захват при этом не останавливается">перечитать YAML</button>
         </div>
       </div>
 
       <div class="card">
         <div class="muted" style="margin-bottom:6px">звук</div>
-        <audio id="player" controls preload="none"></audio>
-        <div class="muted" id="wavLink">—</div>
+        <audio id="player" controls preload="none" data-tip="Прослушивание WAV текущего кадра или записи"></audio>
+        <div class="muted" id="wavLink" data-tip="Ссылка на скачивание WAV текущего кадра или записи">—</div>
       </div>
     </div>
 
@@ -132,18 +149,19 @@
       <div class="card grow">
         <div class="head">
           <span class="muted">осциллограмма</span>
-          <span class="badge" id="freezeBadge" hidden>❄ заморожено</span>
+          <span class="badge" id="freezeBadge" hidden data-tip="График заморожен; данные продолжают приходить и записываться">❄ заморожено</span>
           <button id="btnZoomReset" class="mini ghost" onclick="zoomReset()"
-                  title="сбросить приближение (также двойной клик по графику)">⤢ весь</button>
+                  data-tip="Сбросить приближение: показать всё окно. Также работает двойной клик по графику. Заморозка при этом остаётся">⤢ весь</button>
           <button id="btnFreeze" class="mini ghost" onclick="toggleFreeze()"
-                  title="заморозить график: новые кадры продолжают идти, но картинка не меняется">❄ пауза</button>
+                  data-tip="Заморозить график: новые кадры продолжают идти, метрики обновляются, а картинка не меняется. Повторное нажатие — продолжить">❄ пауза</button>
           <span class="muted" id="waveMeta" style="margin-right:0">—</span>
         </div>
-        <canvas id="wave" title="тяните мышью — выделить участок приближения; колесо — зум; двойной клик — весь"></canvas>
-        <canvas id="gapbar" style="display:none" title="реальное время записи: зелёное — записанные чанки, серое — разрывы между захватами"></canvas>
+        <canvas id="wave" data-tip="График: тяните мышью — выделить участок приближения; колесо — зум; двойной клик — показать весь кадр/запись"></canvas>
+        <canvas id="gapbar" style="display:none" data-tip="Реальное время записи: зелёное — записанные чанки, серое — разрывы между захватами"></canvas>
         <div class="winbar">
-          <label>окно
-            <select id="selWinWidth" onchange="setWindowWidth(this.value)">
+          <label data-tip="Ширина окна просмотра (мс): сколько участка показывать. При выборе ширины график замораживается, чтобы новый кадр не сбросил окно">окно
+            <select id="selWinWidth" onchange="setWindowWidth(this.value)"
+                    data-tip="Ширина окна просмотра: весь кадр/запись или фиксированный участок в миллисекундах. При выборе график замораживается">
               <option value="full">весь</option>
               <option value="200">200 мс</option>
               <option value="100">100 мс</option>
@@ -156,27 +174,29 @@
           </label>
           <input id="winScroll" type="range" min="0" max="1000" value="0" step="1"
                  oninput="setWindowScroll(this.value)"
-                 title="горизонтальная прокрутка окна просмотра" disabled>
-          <span class="muted" id="winRange">—</span>
+                 data-tip="Горизонтальная прокрутка окна просмотра внутри текущего кадра или записи" disabled>
+          <span class="muted" id="winRange" data-tip="Текущий видимый интервал и ширина окна">—</span>
           <button id="btnSaveWav" class="mini ghost" onclick="saveWav()"
-                  title="сохранить выбранный участок WAV в data/saved (вне ротации)">💾 WAV</button>
+                  data-tip="Сохранить выбранный участок (окно/выделение) как WAV в data/saved. Без выделения — весь кадр или вся запись. Файл не удаляется ротацией">💾 WAV</button>
           <button id="btnSaveRaw" class="mini ghost" onclick="saveRaw()"
-                  title="сохранить raw .sr, попадающие в выбранный участок, в data/saved">💾 raw</button>
+                  data-tip="Сохранить raw .sr-файлы, попадающие в выбранный участок, в data/saved. Raw хранится по чанкам, поэтому копируется весь чанк(и)">💾 raw</button>
         </div>
         <div class="muted" id="savedInfo" style="margin-top:4px"></div>
       </div>
       <div class="card spec">
         <div class="head"><span class="muted">спектр</span><span class="muted" id="specMeta" style="margin-right:0">—</span></div>
-        <canvas id="spec"></canvas>
+        <canvas id="spec" data-tip="Спектр текущего участка/записи (0…8 кГц)"></canvas>
       </div>
       <div class="card console">
         <div class="head"><span class="muted">консоль</span>
-          <button class="mini ghost" onclick="clearConsole()">очистить</button></div>
+          <button class="mini ghost" onclick="clearConsole()"
+                  data-tip="Очистить сообщения в консоли (файлы логов на диске не трогаются)">очистить</button></div>
         <pre id="console">пусто</pre>
       </div>
     </div>
   </div>
 </main>
-<script src="/static/app.js?v=20261223i"></script>
+<div id="tip" class="tip" hidden></div>
+<script src="/static/app.js?v=20261223k"></script>
 </body>
 </html>

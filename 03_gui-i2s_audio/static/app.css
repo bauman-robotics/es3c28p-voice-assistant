@@ -63,7 +63,11 @@ button.primary{background:var(--accent-btn);border-color:#2ea043;color:#fff}
 button.primary:hover{background:var(--accent);border-color:var(--accent)}
 button.danger{background:#3a1d1d;border-color:#6e2b2b;color:#ffd6d6}
 button.danger:hover{background:#5a2424}
+button.active{background:var(--accent-btn);border-color:#2ea043;color:#fff}
 button.ghost{background:#21262d}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;
+       border:1px solid #1f6f37;background:#12321c;color:#7ee787;white-space:nowrap}
+.badge[hidden]{display:none}
 button.mini{padding:3px 8px;font-size:12px}
 input{cursor:text}
 audio{width:100%;height:34px;margin-top:2px}

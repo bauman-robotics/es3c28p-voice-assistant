@@ -4,6 +4,12 @@ let lastId = 0;
 let cfg = null;
 let busy = false;
 let liveState = {live: false, since: 0, chunks: 0};
+// заморозка/приближение графика (как в 04_gui-i2c)
+let frozen = false;       // график не следует за новыми кадрами
+let frozenData = null;    // снимок latest на момент заморозки
+let zoom = null;          // {i0, i1} — индексы участка в wave
+let zoomDrag = null;      // {x0, x1} — выделение мышью (пиксели canvas)
+let wavePlot = null;      // геометрия графика для мыши/колеса
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({
@@ -50,6 +56,57 @@ function flashMeta(text) {
   e.textContent = text;
   clearTimeout(flashMeta.t);
   flashMeta.t = setTimeout(() => { if (e.textContent === text) e.textContent = ''; }, 2500);
+}
+
+/* ------------------------------------------------------------------ */
+/* заморозка графика и приближение участка                             */
+/* ------------------------------------------------------------------ */
+function graphData() {
+  return (frozen && frozenData) ? frozenData : latest;
+}
+function fullWave() {
+  const d = graphData();
+  return d && d.wave ? d.wave : [];
+}
+function updateFreezeUi() {
+  const b = el('btnFreeze');
+  if (b) {
+    b.textContent = frozen ? '▶ продолжить' : '❄ пауза';
+    b.classList.toggle('active', frozen);
+  }
+  const badge = el('freezeBadge');
+  if (badge) badge.hidden = !frozen;
+}
+function toggleFreeze() {
+  frozen = !frozen;
+  if (frozen) {
+    frozenData = latest;
+    zoom = null;
+    zoomDrag = null;
+  } else {
+    frozenData = null;
+    zoom = null;
+    zoomDrag = null;
+  }
+  updateFreezeUi();
+  drawWave();
+  drawSpec();
+  flashMeta(frozen ? 'график заморожен' : 'график продолжает обновляться');
+}
+function ensureFrozenForZoom() {
+  if (!frozen && latest) {
+    frozen = true;
+    frozenData = latest;
+    zoom = null;
+    // zoomDrag не трогаем: выделение мышью может быть в процессе
+    updateFreezeUi();
+    flashMeta('график заморожен для выбора участка');
+  }
+}
+function zoomReset() {
+  zoom = null;
+  zoomDrag = null;
+  drawWave();
 }
 
 /* ------------------------------------------------------------------ */
@@ -252,13 +309,6 @@ function applyLatest(d) {
   el('mClip').textContent = fmtNum(d.clipping_pct, 2) + ' %';
   el('mPeakHz').textContent = fmtNum(d.peak_hz, 1) + ' Гц';
   el('mAc').textContent = fmtNum(d.ac, 3);
-  el('waveMeta').textContent =
-    d.frames + ' отсчётов · ' + fmtNum(d.duration_s * 1000, 1) + ' мс · ' +
-    fmtNum(d.rate_hz, 1) + ' Гц';
-  const sp = d.spectrum || {};
-  el('specMeta').textContent = sp.db && sp.db.length
-    ? 'пик ' + fmtNum(sp.peak_hz, 1) + ' Гц · до ' + fmtNum(sp.max_hz / 1000, 1) + ' кГц'
-    : 'нет данных';
 
   const player = el('player');
   if (player.dataset.wav !== d.wav) {
@@ -278,8 +328,12 @@ function applyLatest(d) {
   if (Math.abs(d.dc) > 1000) warns.push('большой DC ' + fmtNum(d.dc, 0) + ' (убран из WAV)');
   showWarn(warns.join(' · '));
 
-  drawWave();
-  drawSpec();
+  // заморозка: новые кадры продолжают приходить (метрики/консоль/плеер),
+  // но картинка графика не меняется до нажатия «▶ продолжить»
+  if (!frozen) {
+    drawWave();
+    drawSpec();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -304,8 +358,28 @@ function drawWave() {
   const {g, w, h} = canvasSetup(el('wave'), 220);
   const pad = {l: 44, r: 12, t: 18, b: 28};
   const W = w - pad.l - pad.r, H = h - pad.t - pad.b;
-  const pts = latest && latest.wave ? latest.wave : [];
+  const data = graphData();
+  const full = data && data.wave ? data.wave : [];
+  if (full.length < 2) {
+    wavePlot = null;
+    el('waveMeta').textContent = 'данных пока нет';
+    g.fillStyle = '#8b949e';
+    g.font = '13px sans-serif';
+    g.fillText('данных пока нет', pad.l + 8, pad.t + 24);
+    return;
+  }
+  // выбранный участок приближения (индексы в wave)
+  let i0 = 0, i1 = full.length - 1;
+  if (zoom && zoom.i1 > zoom.i0 && zoom.i1 < full.length) {
+    i0 = Math.max(0, zoom.i0);
+    i1 = Math.min(full.length - 1, zoom.i1);
+  } else if (zoom) {
+    zoom = null;
+  }
+  const pts = full.slice(i0, i1 + 1);
   if (pts.length < 2) {
+    wavePlot = null;
+    el('waveMeta').textContent = 'данных пока нет';
     g.fillStyle = '#8b949e';
     g.font = '13px sans-serif';
     g.fillText('данных пока нет', pad.l + 8, pad.t + 24);
@@ -315,6 +389,14 @@ function drawWave() {
   for (let i = 0; i < pts.length; i++) mx = Math.max(mx, Math.abs(pts[i]));
   if (mx < 1) mx = 1;
   const lim = mx * 1.12;
+
+  const nFull = full.length;
+  const durMs = (data.duration_s ? data.duration_s : 0) * 1000;
+  const frac0 = nFull > 1 ? i0 / (nFull - 1) : 0;
+  const frac1 = nFull > 1 ? i1 / (nFull - 1) : 1;
+  const t0 = durMs * frac0, t1 = durMs * frac1;
+  const tSpan = Math.max(0, t1 - t0);
+  const n = pts.length;
 
   // сетка Y
   g.strokeStyle = '#232a33';
@@ -328,13 +410,12 @@ function drawWave() {
     const lbl = fmtAmp(val);
     g.fillText(lbl, pad.l - g.measureText(lbl).width - 6, y + 4);
   }
-  // ось X (время)
-  const durMs = (latest && latest.duration_s ? latest.duration_s : 0) * 1000;
+  // ось X (время выбранного участка)
   for (let i = 0; i <= 4; i++) {
     const xp = pad.l + W * i / 4;
     g.strokeStyle = '#232a33';
     g.beginPath(); g.moveTo(xp, pad.t); g.lineTo(xp, pad.t + H); g.stroke();
-    const lbl = (durMs * i / 4).toFixed(1) + ' мс';
+    const lbl = (t0 + tSpan * i / 4).toFixed(1) + ' мс';
     g.fillStyle = '#8b949e';
     g.font = '10px ui-monospace, monospace';
     const tw = g.measureText(lbl).width;
@@ -344,7 +425,13 @@ function drawWave() {
   g.strokeStyle = '#30363d';
   g.beginPath(); g.moveTo(pad.l, pad.t + H / 2); g.lineTo(pad.l + W, pad.t + H / 2); g.stroke();
 
-  const n = pts.length;
+  wavePlot = {l: pad.l, t: pad.t, w: W, h: H, nFull: nFull, nView: n};
+  el('waveMeta').textContent =
+    data.frames + ' отсчётов · ' + fmtNum(data.duration_s * 1000, 1) + ' мс · ' +
+    fmtNum(data.rate_hz, 1) + ' Гц' +
+    (zoom ? ' · участок ' + t0.toFixed(1) + '–' + t1.toFixed(1) + ' мс' : '') +
+    (frozen ? ' · ❄' : '');
+
   const x = i => pad.l + (n === 1 ? 0 : W * i / (n - 1));
   const y = v => pad.t + H * (lim - v) / (2 * lim);
 
@@ -372,22 +459,40 @@ function drawWave() {
   g.beginPath(); g.arc(lx, ly, 3.5, 0, Math.PI * 2);
   g.fillStyle = '#3fb950'; g.fill();
   g.strokeStyle = '#0e1116'; g.lineWidth = 2; g.stroke();
+
+  // выделение мышью (до отпускания)
+  if (zoomDrag) {
+    const xa = Math.max(pad.l, Math.min(pad.l + W, Math.min(zoomDrag.x0, zoomDrag.x1)));
+    const xb = Math.max(pad.l, Math.min(pad.l + W, Math.max(zoomDrag.x0, zoomDrag.x1)));
+    if (xb > xa) {
+      g.fillStyle = 'rgba(63,185,80,.16)';
+      g.fillRect(xa, pad.t, xb - xa, H);
+      g.strokeStyle = '#3fb950';
+      g.lineWidth = 1;
+      g.strokeRect(xa, pad.t, xb - xa, H);
+    }
+  }
 }
 
 function drawSpec() {
   const {g, w, h} = canvasSetup(el('spec'), 160);
   const pad = {l: 44, r: 12, t: 14, b: 26};
   const W = w - pad.l - pad.r, H = h - pad.t - pad.b;
-  const sp = latest && latest.spectrum ? latest.spectrum : null;
+  const data = graphData();
+  const sp = data && data.spectrum ? data.spectrum : null;
   const freqs = sp && sp.freq ? sp.freq : [];
   const db = sp && sp.db ? sp.db : [];
   if (db.length < 2) {
+    el('specMeta').textContent = 'нет данных';
     g.fillStyle = '#8b949e';
     g.font = '13px sans-serif';
     g.fillText('данных пока нет', pad.l + 8, pad.t + 24);
     return;
   }
   const maxf = sp.max_hz || freqs[freqs.length - 1] || 1;
+  el('specMeta').textContent =
+    'пик ' + fmtNum(sp.peak_hz, 1) + ' Гц · до ' +
+    fmtNum(sp.max_hz / 1000, 1) + ' кГц' + (frozen ? ' · ❄' : '');
 
   g.strokeStyle = '#232a33';
   g.lineWidth = 1;
@@ -460,10 +565,98 @@ async function clearConsole() {
   refreshConsole();
 }
 
+/* ------------------------------------------------------------------ */
+/* мышь: выделение участка приближения, двойной клик и колесо          */
+/* ------------------------------------------------------------------ */
+function waveX(ev) {
+  const r = el('wave').getBoundingClientRect();
+  return ev.clientX - r.left;
+}
+function waveIdxAt(x) {
+  const p = wavePlot;
+  const full = fullWave();
+  if (!p || full.length < 2) return 0;
+  // если уже приближены — координата мыши относится к видимому участку
+  const base0 = zoom ? zoom.i0 : 0;
+  const base1 = zoom ? zoom.i1 : full.length - 1;
+  const frac = Math.max(0, Math.min(1, (x - p.l) / p.w));
+  return Math.round(base0 + frac * (base1 - base0));
+}
+el('wave').style.cursor = 'crosshair';
+el('wave').addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || !wavePlot) return;
+  const x = waveX(e), p = wavePlot;
+  if (x < p.l || x > p.l + p.w) return;
+  const xc = Math.max(p.l, Math.min(p.l + p.w, x));
+  zoomDrag = {x0: xc, x1: xc, moved: false};
+  drawWave();
+  e.preventDefault();
+});
+window.addEventListener('mousemove', (e) => {
+  if (!zoomDrag) return;
+  const p = wavePlot;
+  if (!p) return;
+  zoomDrag.x1 = Math.max(p.l, Math.min(p.l + p.w, waveX(e)));
+  if (!zoomDrag.moved && Math.abs(zoomDrag.x1 - zoomDrag.x0) >= 3) {
+    zoomDrag.moved = true;
+    ensureFrozenForZoom();   // замораживаем только при реальном выделении
+  }
+  drawWave();
+});
+window.addEventListener('mouseup', () => {
+  if (!zoomDrag) return;
+  const dg = zoomDrag;
+  zoomDrag = null;
+  if (!wavePlot) { drawWave(); return; }
+  const i0 = waveIdxAt(Math.min(dg.x0, dg.x1));
+  const i1 = waveIdxAt(Math.max(dg.x0, dg.x1));
+  if (Math.abs(i1 - i0) >= 2) {
+    ensureFrozenForZoom();
+    zoom = {i0: Math.min(i0, i1), i1: Math.max(i0, i1)};
+    flashMeta('выбран участок приближения');
+  }
+  drawWave();
+});
+el('wave').addEventListener('dblclick', () => {
+  zoom = null;
+  zoomDrag = null;
+  drawWave();
+});
+el('wave').addEventListener('wheel', (e) => {
+  const p = wavePlot;
+  if (!p) return;
+  const x = waveX(e);
+  if (x < p.l || x > p.l + p.w) return;
+  e.preventDefault();
+  ensureFrozenForZoom();
+  if (!frozen) return;
+  const full = fullWave();
+  const n = full.length;
+  if (n < 2) return;
+  const cur0 = zoom ? zoom.i0 : 0;
+  const cur1 = zoom ? zoom.i1 : n - 1;
+  const span0 = Math.max(2, cur1 - cur0);
+  const frac = Math.max(0, Math.min(1, (x - p.l) / p.w));
+  const icursor = cur0 + frac * span0;
+  const factor = e.deltaY > 0 ? 1.25 : 0.8;   // вниз — отдалить, вверх — приблизить
+  let span = Math.max(Math.min(span0 * factor, n - 1), 2);
+  let a = icursor - frac * span;
+  let b = icursor + (1 - frac) * span;
+  if (a < 0) { b -= a; a = 0; }
+  if (b > n - 1) { a -= b - (n - 1); b = n - 1; }
+  a = Math.max(0, a);
+  b = Math.min(n - 1, b);
+  if (b - a >= (n - 1) * 0.995) zoom = null;
+  else zoom = {i0: Math.round(a), i1: Math.round(b)};
+  drawWave();
+}, {passive: false});
+
 window.addEventListener('resize', () => {
   drawWave();
   drawSpec();
 });
+
+updateFreezeUi();
 
 loadStatus();
 pollLatest();

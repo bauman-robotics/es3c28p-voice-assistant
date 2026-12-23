@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>I2S · визуализация звука — лог-анализатор</title>
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/app.css?v=20261223b">
 </head>
 <body>
 <header>
@@ -123,11 +123,19 @@
       <div class="err" id="err"></div>
       <div class="warn" id="warn"></div>
       <div class="card grow">
-        <div class="head"><span class="muted">осциллограмма</span><span class="muted" id="waveMeta">—</span></div>
-        <canvas id="wave"></canvas>
+        <div class="head">
+          <span class="muted">осциллограмма</span>
+          <span class="badge" id="freezeBadge" hidden>❄ заморожено</span>
+          <button id="btnZoomReset" class="mini ghost" onclick="zoomReset()"
+                  title="сбросить приближение (также двойной клик по графику)">⤢ весь</button>
+          <button id="btnFreeze" class="mini ghost" onclick="toggleFreeze()"
+                  title="заморозить график: новые кадры продолжают идти, но картинка не меняется">❄ пауза</button>
+          <span class="muted" id="waveMeta" style="margin-right:0">—</span>
+        </div>
+        <canvas id="wave" title="тяните мышью — выделить участок приближения; колесо — зум; двойной клик — весь"></canvas>
       </div>
       <div class="card spec">
-        <div class="head"><span class="muted">спектр</span><span class="muted" id="specMeta">—</span></div>
+        <div class="head"><span class="muted">спектр</span><span class="muted" id="specMeta" style="margin-right:0">—</span></div>
         <canvas id="spec"></canvas>
       </div>
       <div class="card console">
@@ -138,6 +146,6 @@
     </div>
   </div>
 </main>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=20261223b"></script>
 </body>
 </html>

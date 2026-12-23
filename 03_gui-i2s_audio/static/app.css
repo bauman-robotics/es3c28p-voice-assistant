@@ -43,6 +43,18 @@ canvas{width:100%;display:block}
 .chk{display:inline-flex;align-items:center;gap:4px;color:var(--dim);font-size:12px;
      white-space:nowrap;cursor:pointer}
 .chk input{accent-color:var(--accent);margin:0}
+#rawValuesBar{margin-top:6px}
+.rawvals-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.rawvals-head .muted{margin-right:auto}
+#selRawFmt{width:62px;padding:3px 5px;font-size:11px}
+.rawvals{display:flex;gap:4px;overflow-x:auto;padding:5px 0 2px;white-space:nowrap;
+         scrollbar-width:thin}
+.rawval{font:11px ui-monospace,SFMono-Regular,Consolas,monospace;padding:2px 6px;
+        border:1px solid var(--line-strong);border-radius:5px;background:#0e1116;
+        color:var(--dim);cursor:pointer;flex:0 0 auto}
+.rawval:hover{color:var(--fg);border-color:var(--dim)}
+.rawval.cur{background:var(--accent);border-color:var(--accent);color:#0e1116;
+            font-weight:600}
 #console{flex:1 1 auto;min-height:70px;overflow:auto;margin:0;white-space:pre-wrap;
          font:11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;background:#0d1117;
          border:1px solid var(--line);border-radius:8px;padding:8px;

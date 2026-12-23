@@ -19,6 +19,9 @@ let rawData = null;
 let rawPlot = null;
 let rawHalfFrames = 4;
 let rawSeq = 0;
+let rawValuesOn = false;
+let rawFmt = 'hex';
+let rawValuesUiKey = '';
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({
@@ -485,6 +488,7 @@ async function loadStatus() {
   try {
     const st = await j('/api/status');
     cfg = st.config || null;
+    syncRawFeature();
     el('pillState').innerHTML = st.last_error
       ? '<span class="bad">ошибка</span>'
       : '<span class="ok">● работает</span>';
@@ -1060,6 +1064,7 @@ function clearRawMarker() {
     if (hint) hint.textContent = 'кликните по осциллограмме — поставить маркер';
     drawRawEmpty('кликните по осциллограмме — поставить маркер');
   }
+  syncRawFeature();
 }
 function toggleRawView(on) {
   rawOn = !!on;
@@ -1100,6 +1105,7 @@ function toggleRawView(on) {
     rawPlot = null;
     drawSpec();
   }
+  syncRawFeature();
   drawWave();
 }
 async function fetchRawWindow() {
@@ -1123,16 +1129,19 @@ async function fetchRawWindow() {
       const rm = el('rawMeta');
       if (rm) rm.textContent = '—';
       drawRawEmpty(msg);
+      syncRawFeature();
       return;
     }
     rawData = r;
     drawRaw();
+    syncRawFeature();
   } catch (e) {
     if (seq !== rawSeq) return;
     rawData = null;
     const hint = el('rawHint');
     if (hint) hint.textContent = 'raw: нет связи с сервисом';
     drawRawEmpty('raw: нет связи с сервисом');
+    syncRawFeature();
   }
 }
 function drawRaw() {
@@ -1263,6 +1272,138 @@ function setRawFrames(val) {
   rawHalfFrames = Math.max(1, Math.min(64, v));
   if (rawOn && rawMarker) fetchRawWindow();
 }
+function rawMasterEnabled() {
+  return !!(cfg && cfg.ui && cfg.ui.raw_values);
+}
+function syncRawFeature() {
+  const master = rawMasterEnabled();
+  const label = el('lblRawValues');
+  if (label) label.style.display = master ? '' : 'none';
+  if (!master) {
+    rawValuesOn = false;
+    const cb = el('cbRawValues');
+    if (cb) cb.checked = false;
+  }
+  const bar = el('rawValuesBar');
+  const show = master && rawOn && rawValuesOn;
+  if (bar) bar.style.display = show ? 'block' : 'none';
+  const key = [master, rawOn, rawValuesOn, rawFmt,
+    rawData ? (rawData.marker_sample + ':' + rawData.window_start_sample +
+               ':' + (rawData.frames || []).length + ':' +
+               (rawData.lines ? rawData.lines.length : 0)) : 'none'].join('|');
+  if (show && key !== rawValuesUiKey) {
+    rawValuesUiKey = key;
+    renderRawValues();
+  } else if (!show) {
+    rawValuesUiKey = '';
+  }
+}
+function toggleRawValues(on) {
+  rawValuesOn = !!on;
+  syncRawFeature();
+}
+function rawFrameValues() {
+  if (!rawData || !Array.isArray(rawData.frames) || !rawData.frames.length) return null;
+  const useRight = /прав/i.test(String(rawData.channel_used || ''));
+  const vals = rawData.frames.map(f => useRight ? f.right : f.left);
+  let sel = -1;
+  const ms = rawData.marker_frame_start_sample;
+  if (ms !== null && ms !== undefined) {
+    sel = rawData.frames.findIndex(f =>
+      rawData.window_start_sample + f.start === ms);
+  }
+  if (sel < 0) {
+    const ml = Number(rawData.marker_local);
+    sel = rawData.frames.findIndex(f => f.start <= ml && ml < f.end);
+  }
+  if (sel < 0) sel = 0;
+  return {useRight, vals, sel, frames: rawData.frames};
+}
+function fmtRawValue(v) {
+  if (v === null || v === undefined) return '—';
+  if (rawFmt === 'dec') return String(v);
+  return '0x' + ((Number(v) & 0xFFFF).toString(16).padStart(4, '0'));
+}
+function renderRawValues() {
+  const bar = el('rawValuesBar');
+  const row = el('rawValuesRow');
+  const info = el('rawValuesInfo');
+  if (!bar || !row) return;
+  if (!rawOn || !rawValuesOn || !rawMasterEnabled()) {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'block';
+  row.innerHTML = '';
+  const fv = rawFrameValues();
+  if (!fv) {
+    if (info) info.textContent = 'значения: нет кадров/raw';
+    const sp = document.createElement('span');
+    sp.className = 'muted';
+    sp.textContent = 'кадры не распознаны или raw недоступен';
+    row.appendChild(sp);
+    return;
+  }
+  if (info) {
+    info.textContent = 'значения ' + (fv.useRight ? 'R' : 'L') +
+      ' · кадров: ' + fv.vals.length + (rawFmt === 'hex' ? ' · hex' : ' · dec');
+  }
+  fv.vals.forEach((v, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'rawval' + (i === fv.sel ? ' cur' : '');
+    b.textContent = fmtRawValue(v);
+    b.dataset.idx = String(i);
+    const fr = fv.frames[i];
+    b.title = 'кадр raw #' + (rawData.window_start_sample + fr.start) +
+      ' · ' + (rawFmt === 'hex' ? 'hex' : 'dec');
+    row.appendChild(b);
+  });
+  const cur = row.querySelector('.rawval.cur');
+  if (cur) {
+    requestAnimationFrame(() => {
+      row.scrollLeft = Math.max(0, cur.offsetLeft - row.clientWidth / 2 +
+        cur.clientWidth / 2);
+    });
+  }
+}
+function setRawFmt(val) {
+  rawFmt = val === 'dec' ? 'dec' : 'hex';
+  const sel = el('selRawFmt');
+  if (sel) sel.value = rawFmt;
+  syncRawFeature();
+}
+async function copyText(text) {
+  let ok = false;
+  if (navigator.clipboard && window.isSecureContext) {
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+  }
+  if (!ok) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    ta.remove();
+  }
+  return ok;
+}
+async function copyRawRow() {
+  const fv = rawFrameValues();
+  if (!fv || !fv.vals.length) { showErr('нет строки значений для копирования'); return; }
+  const ok = await copyText(fv.vals.map(fmtRawValue).join(', '));
+  if (ok) flashMeta('строка значений скопирована');
+  else showErr('не удалось скопировать строку');
+}
+async function copyRawSelected() {
+  const fv = rawFrameValues();
+  if (!fv || fv.sel < 0) { showErr('выбранное значение недоступно'); return; }
+  const ok = await copyText(fmtRawValue(fv.vals[fv.sel]));
+  if (ok) flashMeta('выбранное значение скопировано');
+  else showErr('не удалось скопировать значение');
+}
 
 /* ------------------------------------------------------------------ */
 /* консоль                                                             */
@@ -1385,6 +1526,19 @@ el('rawWave').addEventListener('click', (e) => {
   if (!p.cap) return;
   setRawMarkerTime(Number(rawData.marker_audio_time_s) +
                    (i - p.markerLocal) / p.cap);
+});
+el('rawValuesRow').addEventListener('click', (e) => {
+  if (!rawOn || !rawData) return;
+  const cell = e.target.closest('.rawval');
+  if (!cell) return;
+  const fv = rawFrameValues();
+  if (!fv) return;
+  const fr = fv.frames[Number(cell.dataset.idx)];
+  if (!fr) return;
+  const rawStart = rawData.window_start_sample + fr.start;
+  const t = Number(rawData.marker_audio_time_s) +
+    (rawStart - rawData.marker_sample) / rawData.capture_rate_hz;
+  setRawMarkerTime(t);
 });
 window.addEventListener('resize', () => {
   drawWave();

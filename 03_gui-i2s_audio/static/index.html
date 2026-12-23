@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>I2S · визуализация звука — лог-анализатор</title>
-<link rel="stylesheet" href="/static/app.css?v=20261223o">
+<link rel="stylesheet" href="/static/app.css?v=20261223q">
 </head>
 <body>
 <header>
@@ -155,6 +155,7 @@
           <button id="btnFreeze" class="mini ghost" onclick="toggleFreeze()"
                   data-tip="Заморозить график: новые кадры продолжают идти, метрики обновляются, а картинка не меняется. Повторное нажатие — продолжить">❄ пауза</button>
           <label class="chk" data-tip="Сырые I2S: клик по осциллограмме ставит маркер, вместо спектра показываются BCLK/WS/SD/SD_TX на частоте захвата вокруг выбранного I2S-кадра"><input type="checkbox" id="cbRaw" onchange="toggleRawView(this.checked)"> сырые I2S</label>
+          <label class="chk" id="lblRawValues" style="display:none" data-tip="Строка значений I2S-кадров под сырым графиком: hex/dec и копирование. Доступно, если ui.raw_values включён в config.yaml"><input type="checkbox" id="cbRawValues" onchange="toggleRawValues(this.checked)"> значения</label>
           <span class="muted" id="waveMeta" style="margin-right:0">—</span>
         </div>
         <canvas id="wave" data-tip="График: тяните мышью — выделить участок приближения; колесо — зум; двойной клик — показать весь кадр/запись"></canvas>
@@ -208,6 +209,21 @@
         </div>
         <canvas id="spec" data-tip="Спектр текущего участка/записи (0…8 кГц)"></canvas>
         <canvas id="rawWave" style="display:none" data-tip="Сырые уровни I2S на частоте захвата вокруг маркера; клик — перенести маркер"></canvas>
+        <div id="rawValuesBar" style="display:none">
+          <div class="rawvals-head">
+            <span class="muted" id="rawValuesInfo">—</span>
+            <select id="selRawFmt" onchange="setRawFmt(this.value)"
+                    data-tip="Формат значений: hex или десятичный (signed 16 бит)">
+              <option value="hex">hex</option>
+              <option value="dec">dec</option>
+            </select>
+            <button id="btnRawCopyRow" class="mini ghost" onclick="copyRawRow()"
+                    data-tip="Скопировать всю строку значений в буфер обмена">📋 строку</button>
+            <button id="btnRawCopySel" class="mini ghost" onclick="copyRawSelected()"
+                    data-tip="Скопировать выделенное значение в буфер обмена">📋 выбранное</button>
+          </div>
+          <div id="rawValuesRow" class="rawvals"></div>
+        </div>
         <div class="muted" id="rawHint" style="display:none;margin-top:4px"></div>
       </div>
       <div class="card console">
@@ -220,6 +236,6 @@
   </div>
 </main>
 <div id="tip" class="tip" hidden></div>
-<script src="/static/app.js?v=20261223o"></script>
+<script src="/static/app.js?v=20261223q"></script>
 </body>
 </html>

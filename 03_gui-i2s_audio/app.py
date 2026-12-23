@@ -73,6 +73,7 @@ DEFAULT_CFG = {
         "history": 30,
         "latest_points": 50000,    # обзор /api/latest (только график; сохранение не зависит)
         "session_points": 500000,  # обзор записи /api/session/latest
+        "raw_values": False,       # разрешить строку значений под сырым I2S
     },
     "logs": {
         "keep": 10,        # последние записи сессий (session_*.wav + .json)
@@ -1619,6 +1620,8 @@ def api_config(body: dict = Body(default_factory=dict)):
         for k in ("latest_points", "session_points"):
             if k in body:
                 CFG.setdefault("ui", {})[k] = int(max(200, min(int(body[k]), 2_000_000)))
+        if "raw_values" in body:
+            CFG.setdefault("ui", {})["raw_values"] = bool(body["raw_values"])
         if "auto" in body or "live" in body:
             en = bool(body.get("live", body.get("auto")))
             CFG.setdefault("ui", {})["auto"] = en

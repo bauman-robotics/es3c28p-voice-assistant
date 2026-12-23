@@ -80,3 +80,28 @@ fallback `CMD:micseq`). Порты в webui выбираются автомат�
 - `POST /api/audio/player/seek {position}` — перемотка в секундах.
 
 - `POST /api/assistant/voice_test/stop` — остановить фоновый тест голосов.
+
+### Визуализация звука I2S (окно :8096)
+
+В карточке **Лог-анализатор** страницы супервизора есть кнопки управления
+сервисом `03_gui-i2s_audio` (FastAPI):
+
+- `GET /api/i2s_audio/status` — работает ли окно, pid, порт, url;
+- `POST /api/i2s_audio/{start|stop|restart}` — запуск/остановка/перезапуск
+  (скрипты с role `i2s-audio-start` / `i2s-audio-stop`);
+- окно: `http://127.0.0.1:8096/` (порт меняется `I2S_AUDIO_PORT`).
+
+Сервис снимает `.sr` через `POST /api/logic/capture_saleae`, декодирует
+I2S (BCLK/WS/SD) и показывает осциллограмму, спектр, метрики и WAV.
+Линии анализатора выбираются в `03_gui-i2s_audio/config.yaml`:
+
+```yaml
+analyzer:
+  signals:
+    bclk: 4     # PB3
+    ws: 5       # PA15
+    sd: 8       # PB4 INMP441
+    sd_tx: 9    # PB5 ES8311 DI
+```
+
+Подробности — [03_gui-i2s_audio/README.md](../03_gui-i2s_audio/README.md).

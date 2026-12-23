@@ -1,5 +1,33 @@
 # CHANGELOG — es3c28p-voice-assistant
 
+## 2026-12-23
+
+### Добавлено: визуализация звука I2S с лог-анализатора
+- Новый сервис `03_gui-i2s_audio/` (FastAPI, `:8096`): снимает короткий
+  захват Saleae Logic16 через супервизор (`POST /api/logic/capture_saleae`),
+  сам разбирает sigrok `.sr` (zip + metadata, без `sigrok-cli`), декодирует
+  I2S (BCLK/WS/SD) и показывает осциллограмму, спектр, метрики и WAV
+  (прослушивание/скачивание).
+- Линии анализатора выбираются в `03_gui-i2s_audio/config.yaml`
+  (`analyzer.signals`: bclk=4/ws=5/sd=8/sd_tx=9; `input: sd|sd_tx`).
+  Параметры сохраняются и из интерфейса; есть «перечитать YAML».
+- Декодер: авто-определение слота (32/64 BCLK на кадр) и канала, авто-сдвиг
+  начала слота после WS. Проверено на сохранённых захватах: для тона 1 кГц
+  16-bit RMS 2312, пик 1000.08 Гц; сдвиг для I2S Philips — 1 такт
+  (документация ранее указывала 0 — уточнено).
+- Исправлен ручной декодер `01_firmware_stm32_f411_inmp441/tools/i2s_from_logic.py`:
+  выбор сдвига по autocorr + минимальной амплитуде (offset 1); на тоне 1 кГц
+  теперь RMS 2312.1 и центрированный сигнал (было offset 0 → сдвинутые значения).
+  Уточнён `docs/stm32/10_i2s3ext_dma_polling_modes.md`.
+- Скрипты `03_gui-i2s_audio/scripts/{0_stop_app,1_start_app}.sh` с role-метками
+  `i2s-audio-stop`/`i2s-audio-start`, лог `logs/i2s_audio.log`, pid в `run/`.
+- Супервизор: маршруты `GET /api/i2s_audio/status`,
+  `POST /api/i2s_audio/{start|stop|restart}`, кнопки в карточке
+  **Лог-анализатор** (запуск/остановка/перезапуск/открыть окно :8096),
+  статус сервиса на странице.
+- `03_gui-i2s_audio/data|logs|run` добавлены в `.gitignore`.
+- Документация: README сервиса, разделы в README супервизора и корневом README.
+
 ## 2026-12-19
 
 ### Добавлено

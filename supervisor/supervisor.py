@@ -54,6 +54,9 @@ STM32_WEBUI_PORT = int(os.environ.get("STM32_WEBUI_PORT", "8077"))
 STM32_WEBUI2_PORT = int(os.environ.get("STM32_WEBUI2_PORT", "8079"))
 ESP32_WEBUI_PORT = int(os.environ.get("ESP32_WEBUI_PORT", "8078"))
 PULSEVIEW_START = PROJ / "scripts" / "sh" / "start_pulseview.sh"
+# Окно визуализации звука с шины I2S (03_gui-i2s_audio, FastAPI).
+I2S_AUDIO_DIR = PROJ / "03_gui-i2s_audio"
+I2S_AUDIO_PORT = int(os.environ.get("I2S_AUDIO_PORT", "8096"))
 SCREENSHOT_DIR = PROJ / "data" / "screenshots"
 SIGROK_FIRMWARE_DIR = Path(
     "/home/ypc/projects/36_I2c_T_sensor/i2c-t-sensor/00_supervisor/tools/sigrok-firmware")
@@ -1254,6 +1257,86 @@ def logic_native_gui(action: str) -> dict:
     return {"ok": False, "detail": "start|stop|status"}
 
 
+def _role_script(directory: Path, role: str) -> Path | None:
+    """Найти скрипт по строке '# role: <role>' (имя файла можно менять)."""
+    try:
+        for p in sorted(directory.glob("*.sh")):
+            try:
+                for line in p.read_text(encoding="utf-8", errors="replace").splitlines()[:5]:
+                    if re.match(rf"^#\s*role:\s*{re.escape(role)}(?:\s|$)",
+                                line.strip()):
+                        return p
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return None
+
+
+def _run_bash_script(script: Path, env: dict | None = None, timeout: int = 90,
+                     args: list[str] | None = None) -> dict:
+    if not script.is_file():
+        return {"ok": False, "detail": f"нет скрипта {script}"}
+    e = os.environ.copy()
+    if env:
+        e.update({k: str(v) for k, v in env.items()})
+    try:
+        r = subprocess.run(["bash", str(script), *(args or [])], cwd=str(PROJ),
+                           env=e, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "detail": f"{script.name}: таймаут {timeout} с"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": str(e)}
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
+    return {"ok": r.returncode == 0, "rc": r.returncode, "detail": out[-2000:]}
+
+
+def i2s_audio_status() -> dict:
+    """Статус окна визуализации I2S (:8096)."""
+    url = f"http://127.0.0.1:{I2S_AUDIO_PORT}/"
+    try:
+        st = _http_json(url + "api/status", timeout=1.5)
+        return {"ok": True, "running": True, "port": I2S_AUDIO_PORT, "url": url,
+                "pid": st.get("pid"), "auto": st.get("auto"),
+                "captures": st.get("count"),
+                "detail": "сервис работает"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": True, "running": False, "port": I2S_AUDIO_PORT, "url": url,
+                "detail": f"не запущен ({e})"}
+
+
+def i2s_audio_control(action: str) -> dict:
+    """start/stop/restart/status окна I2S (скрипты с role i2s-audio-*)."""
+    if action == "status":
+        return i2s_audio_status()
+    if action not in ("start", "stop", "restart"):
+        return {"ok": False, "detail": "start|stop|restart|status"}
+    scripts = I2S_AUDIO_DIR / "scripts"
+    env = {"I2S_AUDIO_PORT": str(I2S_AUDIO_PORT),
+           "SUP_URL": f"http://127.0.0.1:{ARGS.port if ARGS else 8095}"}
+    steps: list[dict] = []
+    if action in ("stop", "restart"):
+        stop = _role_script(scripts, "i2s-audio-stop")
+        if stop:
+            steps.append({"stop": _run_bash_script(stop, env, 60)})
+        else:
+            steps.append({"stop": {"ok": False,
+                                   "detail": f"нет скрипта роли i2s-audio-stop в {scripts}"}})
+    if action in ("start", "restart"):
+        start = _role_script(scripts, "i2s-audio-start")
+        if start:
+            steps.append({"start": _run_bash_script(start, env, 90, ["--keep"])})
+        else:
+            steps.append({"start": {"ok": False,
+                                    "detail": f"нет скрипта роли i2s-audio-start в {scripts}"}})
+    ok = all(x[next(iter(x))].get("ok") for x in steps)
+    log_event(f"i2s_audio/{action}", ok,
+              " ".join(str(x) for x in steps)[-1000:])
+    return {"ok": ok, "action": action, "port": I2S_AUDIO_PORT,
+            "url": f"http://127.0.0.1:{I2S_AUDIO_PORT}/",
+            "steps": steps, "service": i2s_audio_status()}
+
+
 def logic_gui_open_file(body: dict) -> dict:
     """Открыть в PulseView сохранённый .sr/.vcd (без захвата с прибора)."""
     raw = str(body.get("file") or "").strip()
@@ -2265,6 +2348,8 @@ ROUTES = [
     ("POST", "/api/logic/gui/{start,stop}", "родное GUI PulseView"),
     ("POST", "/api/logic/gui/open", "{file} — открыть .sr/.vcd в PulseView"),
     ("POST", "/api/logic/capture_saleae", "{rate,samples,channels} — .sr для PulseView (Saleae)"),
+    ("GET", "/api/i2s_audio/status", "окно визуализации звука I2S :8096 — статус"),
+    ("POST", "/api/i2s_audio/{start,stop,restart}", "управление окном визуализации звука I2S"),
     ("POST", "/api/screenshot", "{path?} — снимок экрана в data/screenshots"),
     ("POST", "/api/logic/capture", "{samplerate,samples,channels} — снять цифровые каналы в CSV"),
     ("POST", "/api/uart/write", "{port,text,baud} — записать байты в порт"),
@@ -2459,6 +2544,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(logic_capture_saleae(self._body()))
             elif method == "POST" and path == "/api/logic/capture":
                 self._send(logic_capture(self._body()))
+            elif method == "GET" and path in ("/api/i2s_audio/status", "/api/i2s_audio"):
+                self._send(i2s_audio_status())
+            elif method == "POST" and path in ("/api/i2s_audio/start", "/api/i2s_audio/stop",
+                                               "/api/i2s_audio/restart"):
+                self._send(i2s_audio_control(path.rsplit("/", 1)[-1]))
             elif method == "POST" and path == "/api/screenshot":
                 self._send(host_screenshot(self._body()))
             elif method == "POST" and path == "/api/build":

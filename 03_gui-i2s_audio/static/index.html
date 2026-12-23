@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>I2S · визуализация звука — лог-анализатор</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>I2S · визуализация звука</h1>
+    <div class="sub">Saleae Logic16 → sigrok → BCLK/WS/SD → осциллограмма и спектр</div>
+  </div>
+  <div class="spacer"></div>
+  <span class="pill" id="pillState">—</span>
+  <span class="pill">анализатор: <b id="anaState">—</b></span>
+  <span class="pill">источник: <b id="srcPill">—</b></span>
+  <span class="pill">кадров/с: <b id="ratePill">—</b></span>
+  <span class="pill">слот: <b id="slotPill">—</b></span>
+  <a href="http://127.0.0.1:8095/" target="_blank" rel="noopener">супервизор →</a>
+</header>
+
+<main>
+  <div class="grid">
+    <div class="col-left">
+      <div class="card">
+        <div class="head"><span class="muted">захват</span><span class="muted" id="capMeta"></span></div>
+        <div class="actions">
+          <button id="btnCapture" class="primary" onclick="capture()">▶ Снять</button>
+          <label class="check"><input type="checkbox" id="cbAuto" onchange="setAuto(this.checked)"> авто</label>
+        </div>
+        <div class="form">
+          <label>линия данных
+            <select id="selInput" onchange="applyCfg({input:this.value})">
+              <option value="sd">микрофон (sd)</option>
+              <option value="sd_tx">динамик (sd_tx)</option>
+            </select>
+          </label>
+          <label>канал
+            <select id="selChannel" onchange="applyCfg({channel:this.value})">
+              <option value="auto">авто</option>
+              <option value="left">левый</option>
+              <option value="right">правый</option>
+            </select>
+          </label>
+          <label>сдвиг (offset)
+            <select id="selOffset" onchange="applyCfg({offset:this.value})">
+              <option value="auto">авто</option>
+              <option value="0">0</option>
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+            </select>
+          </label>
+          <label>частота захвата
+            <select id="selRate" onchange="applyCfg({samplerate:parseInt(this.value)})">
+              <option value="4000000">4 МГц</option>
+              <option value="8000000">8 МГц</option>
+              <option value="12000000">12 МГц</option>
+              <option value="16000000">16 МГц</option>
+            </select>
+          </label>
+          <label>длительность
+            <select id="selDur" onchange="applyCfg({duration_s:parseFloat(this.value)})">
+              <option value="0.05">50 мс</option>
+              <option value="0.1">100 мс</option>
+              <option value="0.2">200 мс</option>
+              <option value="0.5">500 мс</option>
+            </select>
+          </label>
+          <label>усиление WAV
+            <input id="inGain" type="number" min="0.1" max="20" step="0.1" value="1"
+                   onchange="applyCfg({gain:parseFloat(this.value)})">
+          </label>
+        </div>
+        <div class="muted" id="linesInfo" style="margin-top:8px">—</div>
+      </div>
+
+      <div class="card">
+        <div class="muted" style="margin-bottom:6px">метрики</div>
+        <div class="row"><span>источник</span><span id="mSource">—</span></div>
+        <div class="row"><span>частота отсчётов</span><span id="mRate">—</span></div>
+        <div class="row"><span>частота захвата</span><span id="mCap">—</span></div>
+        <div class="row"><span>BCLK / кадр</span><span id="mBits">—</span></div>
+        <div class="row"><span>слот</span><span id="mSlot">—</span></div>
+        <div class="row"><span>сдвиг</span><span id="mOffset">—</span></div>
+        <div class="row"><span>канал</span><span id="mChannel">—</span></div>
+        <div class="row"><span>отсчётов</span><span id="mFrames">—</span></div>
+        <div class="row"><span>длительность</span><span id="mDur">—</span></div>
+        <div class="row"><span>RMS (AC)</span><span id="mRms">—</span></div>
+        <div class="row"><span>пик (AC)</span><span id="mPeak">—</span></div>
+        <div class="row"><span>DC</span><span id="mDc">—</span></div>
+        <div class="row"><span>клиппинг</span><span id="mClip">—</span></div>
+        <div class="row"><span>пик спектра</span><span id="mPeakHz">—</span></div>
+        <div class="row"><span>autocorr</span><span id="mAc">—</span></div>
+      </div>
+
+      <div class="card">
+        <div class="muted" style="margin-bottom:6px">линии анализатора (config.yaml)</div>
+        <div class="form">
+          <label>BCLK <input id="lineBclk" type="number" min="0" max="63"></label>
+          <label>WS <input id="lineWs" type="number" min="0" max="63"></label>
+          <label>SD <input id="lineSd" type="number" min="0" max="63"></label>
+          <label>SD TX <input id="lineSdTx" type="number" min="0" max="63" placeholder="нет"></label>
+        </div>
+        <div class="actions" style="margin-top:8px">
+          <button class="ghost" onclick="applyLines()">применить линии</button>
+          <button class="ghost" onclick="reloadCfg()">перечитать YAML</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="muted" style="margin-bottom:6px">звук</div>
+        <audio id="player" controls preload="none"></audio>
+        <div class="muted" id="wavLink">—</div>
+      </div>
+    </div>
+
+    <div class="col-right">
+      <div class="err" id="err"></div>
+      <div class="warn" id="warn"></div>
+      <div class="card grow">
+        <div class="head"><span class="muted">осциллограмма</span><span class="muted" id="waveMeta">—</span></div>
+        <canvas id="wave"></canvas>
+      </div>
+      <div class="card spec">
+        <div class="head"><span class="muted">спектр</span><span class="muted" id="specMeta">—</span></div>
+        <canvas id="spec"></canvas>
+      </div>
+      <div class="card console">
+        <div class="head"><span class="muted">консоль</span>
+          <button class="mini ghost" onclick="clearConsole()">очистить</button></div>
+        <pre id="console">пусто</pre>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

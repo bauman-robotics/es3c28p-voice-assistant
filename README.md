@@ -19,6 +19,7 @@ tools/                  голосовые утилиты (mic_stream, voice_bri
 data/models/            локальная small-модель Vosk (в git не входит)
 02_firmware/            прошивка ESP32-S3 (ESP-IDF): display/audio/ui/proto/cobs
    scripts/             0_install_idf_tools.sh, 1_build.sh, 2_flash.sh
+03_gui-i2s_audio/       окно визуализации звука I2S с лог-анализатора :8096 (FastAPI)
 supervisor/             HTTP-супервизор :8095 (UART/сборка/прошивка ESP-IDF)
 0_supervisor_stop.sh    остановить супервизор
 1_supervisor_start.sh   запустить супервизор
@@ -210,11 +211,33 @@ INMP441. Оно выводится в шапке окна и в таблице �
 
 ## Лог-анализатор
 
-В карточке супервизора :8095 есть только кнопка **«Открыть PulseView»** —
-родное GUI лог-анализатора sigrok (Saleae Logic16). Захват и визуализация
-выполняются в самом PulseView.
+В карточке супервизора `:8095` **Лог-анализатор** есть кнопки управления
+сервисом визуализации звука I2S (`03_gui-i2s_audio`, FastAPI, `:8096`):
+**▶ Запустить I2S-сервис**, **■ Остановить**, **↻ Перезапустить**,
+**↗ Открыть окно :8096**. API: `GET /api/i2s_audio/status`,
+`POST /api/i2s_audio/{start|stop|restart}`.
 
-Скрипт ручного запуска:
+Сервис снимает короткий `.sr` с Saleae Logic16 через супервизор
+(`POST /api/logic/capture_saleae`), сам декодирует I2S (BCLK/WS/SD) и
+показывает осциллограмму, спектр, метрики и WAV. Линии анализатора
+выбираются в `03_gui-i2s_audio/config.yaml`:
+
+```yaml
+analyzer:
+  signals:
+    bclk: 4     # PB3  I2S3_BCLK
+    ws: 5       # PA15 I2S3_WS
+    sd: 8       # PB4  INMP441 SD (микрофон)
+    sd_tx: 9    # PB5  ES8311 DI (динамик/тон), можно null
+  input: sd     # sd | sd_tx
+```
+
+Ручной запуск окна: `03_gui-i2s_audio/scripts/1_start_app.sh`
+(остановка — `0_stop_app.sh`). Подробности —
+[03_gui-i2s_audio/README.md](03_gui-i2s_audio/README.md).
+
+Родное GUI лог-анализатора sigrok (PulseView) остаётся: кнопка
+**«Открыть PulseView»** в той же карточке. Скрипт ручного запуска:
 
 ```bash
 ./scripts/sh/start_pulseview.sh
@@ -222,9 +245,7 @@ INMP441. Оно выводится в шапке окна и в таблице �
 pulseview -d saleae-logic16
 ```
 
-Отдельного сервиса захвата/визуализации в нашем супервизоре пока нет;
-супервизор проекта 36 использовался только как пример и из нашей карточки
-убран.
+Важно: захват через `capture_saleae` останавливает PulseView (прибор один).
 
 
 ### Диагностика PulseView

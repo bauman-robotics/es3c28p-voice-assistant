@@ -1,0 +1,430 @@
+const el = id => document.getElementById(id);
+let latest = null;
+let lastId = 0;
+let cfg = null;
+let busy = false;
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+async function j(path, opts) {
+  const r = await fetch(path, opts || {cache: 'no-store'});
+  return r.json();
+}
+function fmtNum(v, d) {
+  return (v === null || v === undefined || !isFinite(v)) ? '—' : Number(v).toFixed(d);
+}
+function fmtAmp(v) {
+  const a = Math.abs(v);
+  return a >= 100 ? v.toFixed(0) : v.toFixed(1);
+}
+function setSelect(id, val) {
+  const s = el(id);
+  if (!s) return;
+  const sv = String(val);
+  if (![...s.options].some(o => o.value === sv)) {
+    const o = document.createElement('option');
+    o.value = sv; o.textContent = sv;
+    s.appendChild(o);
+  }
+  s.value = sv;
+}
+function showErr(text) {
+  const e = el('err');
+  if (!e) return;
+  e.style.display = text ? 'block' : 'none';
+  e.textContent = text || '';
+}
+function showWarn(text) {
+  const e = el('warn');
+  if (!e) return;
+  e.style.display = text ? 'block' : 'none';
+  e.textContent = text || '';
+}
+function flashMeta(text) {
+  const e = el('capMeta');
+  if (!e) return;
+  e.textContent = text;
+  clearTimeout(flashMeta.t);
+  flashMeta.t = setTimeout(() => { if (e.textContent === text) e.textContent = ''; }, 2500);
+}
+
+/* ------------------------------------------------------------------ */
+/* статус и настройки                                                  */
+/* ------------------------------------------------------------------ */
+async function loadStatus() {
+  try {
+    const st = await j('/api/status');
+    cfg = st.config || null;
+    el('pillState').innerHTML = st.last_error
+      ? '<span class="bad">ошибка</span>'
+      : '<span class="ok">● работает</span>';
+    const sup = st.supervisor || {};
+    el('anaState').innerHTML = sup.present
+      ? '<span class="ok">найден</span>'
+      : '<span class="bad">' + (sup.ok === false ? 'нет связи' : 'не найден') + '</span>';
+    el('cbAuto').checked = !!st.auto;
+    syncControls();
+  } catch (e) {
+    el('pillState').innerHTML = '<span class="bad">нет связи</span>';
+  }
+}
+
+function syncControls() {
+  if (!cfg) return;
+  const a = cfg.analyzer || {};
+  const sig = a.signals || {};
+  setSelect('selInput', a.input || 'sd');
+  setSelect('selChannel', a.channel || 'auto');
+  setSelect('selOffset', a.offset === undefined ? 'auto' : a.offset);
+  setSelect('selRate', a.samplerate || 8000000);
+  setSelect('selDur', a.duration_s || 0.1);
+  if (document.activeElement !== el('inGain')) {
+    el('inGain').value = (cfg.audio && cfg.audio.gain) || 1;
+  }
+  const lineIds = ['lineBclk', 'lineWs', 'lineSd', 'lineSdTx'];
+  if (!lineIds.includes(document.activeElement.id)) {
+    el('lineBclk').value = sig.bclk === null || sig.bclk === undefined ? '' : sig.bclk;
+    el('lineWs').value = sig.ws === null || sig.ws === undefined ? '' : sig.ws;
+    el('lineSd').value = sig.sd === null || sig.sd === undefined ? '' : sig.sd;
+    el('lineSdTx').value = sig.sd_tx === null || sig.sd_tx === undefined ? '' : sig.sd_tx;
+  }
+  const input = a.input || 'sd';
+  const line = sig[input];
+  el('srcPill').textContent = input + ' (D' + (line === null || line === undefined ? '?' : line) + ')';
+  el('linesInfo').textContent =
+    'BCLK D' + (sig.bclk ?? '—') + ' · WS D' + (sig.ws ?? '—') +
+    ' · SD D' + (sig.sd ?? '—') +
+    ' · TX ' + (sig.sd_tx === null || sig.sd_tx === undefined ? '—' : 'D' + sig.sd_tx);
+}
+
+async function applyCfg(patch) {
+  try {
+    const r = await j('/api/config', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(patch)
+    });
+    if (r.ok) {
+      cfg = r.config;
+      syncControls();
+      flashMeta('сохранено в config.yaml');
+    } else {
+      showErr('конфиг: ' + (r.detail || 'ошибка'));
+    }
+  } catch (e) {
+    showErr('конфиг: нет связи с сервисом');
+  }
+}
+
+async function applyLines() {
+  const num = id => {
+    const v = el(id).value.trim();
+    return v === '' ? null : parseInt(v, 10);
+  };
+  const bclk = num('lineBclk'), ws = num('lineWs'), sd = num('lineSd');
+  if (!Number.isFinite(bclk) || !Number.isFinite(ws) || !Number.isFinite(sd)) {
+    showErr('линии анализатора: заполните BCLK, WS и SD');
+    return;
+  }
+  await applyCfg({signals: {bclk, ws, sd, sd_tx: num('lineSdTx')}});
+}
+
+async function reloadCfg() {
+  try {
+    const r = await j('/api/config/reload', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: '{}'});
+    if (r.ok) { cfg = r.config; syncControls(); flashMeta('config.yaml перечитан'); }
+    else showErr('конфиг: ' + (r.detail || 'ошибка'));
+  } catch (e) { showErr('конфиг: нет связи с сервисом'); }
+}
+
+async function setAuto(on) {
+  try {
+    const r = await j('/api/auto', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({enabled: !!on})});
+    if (!r.ok) showErr('авто: ' + (r.detail || 'ошибка'));
+  } catch (e) { showErr('авто: нет связи с сервисом'); }
+}
+
+/* ------------------------------------------------------------------ */
+/* захват                                                              */
+/* ------------------------------------------------------------------ */
+async function capture() {
+  if (busy) return;
+  busy = true;
+  el('btnCapture').disabled = true;
+  el('btnCapture').textContent = 'Снимаю…';
+  showErr('');
+  try {
+    const r = await j('/api/capture', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({})
+    });
+    if (r.ok && r.latest) {
+      applyLatest(r.latest);
+      flashMeta('снято');
+    } else {
+      showErr((r.detail || 'ошибка захвата') + (r.hint ? ' — ' + r.hint : ''));
+    }
+  } catch (e) {
+    showErr('захват: нет связи с сервисом');
+  } finally {
+    busy = false;
+    el('btnCapture').disabled = false;
+    el('btnCapture').textContent = '▶ Снять';
+  }
+}
+
+async function pollLatest() {
+  try {
+    const r = await j('/api/latest');
+    if (r.last_error) showErr(r.last_error);
+    else if (!r.busy) showErr('');
+    if (r.latest && r.latest.id !== lastId) applyLatest(r.latest);
+    el('capMeta').title = r.busy ? 'идёт захват' : '';
+  } catch (e) {}
+}
+
+function applyLatest(d) {
+  latest = d;
+  lastId = d.id;
+  el('ratePill').textContent = fmtNum(d.rate_hz, 1) + ' Гц';
+  el('slotPill').textContent = d.slot_bits + ' бит';
+  el('srcPill').textContent = d.input + ' (D' + d.data_line + ')';
+  el('mSource').textContent = d.source + ' · ' + (d.ts || '').slice(11);
+  el('mRate').textContent = fmtNum(d.rate_hz, 1) + ' Гц';
+  el('mCap').textContent = fmtNum(d.capture_rate_hz, 1) + ' Гц';
+  el('mBits').textContent = d.bits_per_frame;
+  el('mSlot').textContent = d.slot_bits + ' бит';
+  el('mOffset').textContent = d.offset;
+  el('mChannel').textContent = d.channel_used + ' (' + d.channel + ')';
+  el('mFrames').textContent = d.frames;
+  el('mDur').textContent = fmtNum(d.duration_s * 1000, 1) + ' мс';
+  el('mRms').textContent = fmtNum(d.rms, 1);
+  el('mPeak').textContent = d.peak;
+  el('mDc').textContent = fmtNum(d.dc, 1);
+  el('mClip').textContent = fmtNum(d.clipping_pct, 2) + ' %';
+  el('mPeakHz').textContent = fmtNum(d.peak_hz, 1) + ' Гц';
+  el('mAc').textContent = fmtNum(d.ac, 3);
+  el('waveMeta').textContent =
+    d.frames + ' отсчётов · ' + fmtNum(d.duration_s * 1000, 1) + ' мс · ' +
+    fmtNum(d.rate_hz, 1) + ' Гц';
+  const sp = d.spectrum || {};
+  el('specMeta').textContent = sp.db && sp.db.length
+    ? 'пик ' + fmtNum(sp.peak_hz, 1) + ' Гц · до ' + fmtNum(sp.max_hz / 1000, 1) + ' кГц'
+    : 'нет данных';
+
+  const player = el('player');
+  if (player.dataset.wav !== d.wav) {
+    player.dataset.wav = d.wav;
+    player.src = d.wav_url;
+    player.load();
+  }
+  el('wavLink').innerHTML =
+    '<a href="' + esc(d.wav_url) + '" download="' + esc(d.wav) + '">скачать WAV</a>' +
+    ' · ' + esc(d.wav) + ' · ' + d.wav_bytes + ' байт';
+
+  const warns = [];
+  if (d.clipping_pct > 1) warns.push('клиппинг ' + fmtNum(d.clipping_pct, 2) + ' %');
+  if (d.clipping_after_gain_pct > 1)
+    warns.push('клиппинг после усиления ' + fmtNum(d.clipping_after_gain_pct, 2) + ' %');
+  if (d.rms < 0.5) warns.push('сигнал почти нулевой (RMS ' + fmtNum(d.rms, 2) + ')');
+  if (Math.abs(d.dc) > 1000) warns.push('большой DC ' + fmtNum(d.dc, 0) + ' (убран из WAV)');
+  showWarn(warns.join(' · '));
+
+  drawWave();
+  drawSpec();
+}
+
+/* ------------------------------------------------------------------ */
+/* графики (стиль 03_gui-log_analyzer: тёмный фон, зелёная линия,      */
+/* градиент под кривой, аккуратная сетка и приглушённые подписи)       */
+/* ------------------------------------------------------------------ */
+function canvasSetup(c, fallbackH) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth || 600;
+  const h = c.clientHeight || fallbackH || 200;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+  }
+  const g = c.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  return {g, w, h};
+}
+
+function drawWave() {
+  const {g, w, h} = canvasSetup(el('wave'), 220);
+  const pad = {l: 44, r: 12, t: 18, b: 28};
+  const W = w - pad.l - pad.r, H = h - pad.t - pad.b;
+  const pts = latest && latest.wave ? latest.wave : [];
+  if (pts.length < 2) {
+    g.fillStyle = '#8b949e';
+    g.font = '13px sans-serif';
+    g.fillText('данных пока нет', pad.l + 8, pad.t + 24);
+    return;
+  }
+  let mx = 0;
+  for (let i = 0; i < pts.length; i++) mx = Math.max(mx, Math.abs(pts[i]));
+  if (mx < 1) mx = 1;
+  const lim = mx * 1.12;
+
+  // сетка Y
+  g.strokeStyle = '#232a33';
+  g.lineWidth = 1;
+  g.fillStyle = '#8b949e';
+  g.font = '11px ui-monospace, monospace';
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.t + H * i / 4;
+    g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + W, y); g.stroke();
+    const val = lim - (2 * lim) * i / 4;
+    const lbl = fmtAmp(val);
+    g.fillText(lbl, pad.l - g.measureText(lbl).width - 6, y + 4);
+  }
+  // ось X (время)
+  const durMs = (latest && latest.duration_s ? latest.duration_s : 0) * 1000;
+  for (let i = 0; i <= 4; i++) {
+    const xp = pad.l + W * i / 4;
+    g.strokeStyle = '#232a33';
+    g.beginPath(); g.moveTo(xp, pad.t); g.lineTo(xp, pad.t + H); g.stroke();
+    const lbl = (durMs * i / 4).toFixed(1) + ' мс';
+    g.fillStyle = '#8b949e';
+    g.font = '10px ui-monospace, monospace';
+    const tw = g.measureText(lbl).width;
+    g.fillText(lbl, Math.min(Math.max(xp - tw / 2, pad.l), pad.l + W - tw), pad.t + H + 14);
+  }
+  // нулевая линия
+  g.strokeStyle = '#30363d';
+  g.beginPath(); g.moveTo(pad.l, pad.t + H / 2); g.lineTo(pad.l + W, pad.t + H / 2); g.stroke();
+
+  const n = pts.length;
+  const x = i => pad.l + (n === 1 ? 0 : W * i / (n - 1));
+  const y = v => pad.t + H * (lim - v) / (2 * lim);
+
+  const grad = g.createLinearGradient(0, pad.t, 0, pad.t + H);
+  grad.addColorStop(0, 'rgba(63,185,80,.30)');
+  grad.addColorStop(1, 'rgba(63,185,80,0)');
+  g.beginPath();
+  g.moveTo(x(0), y(pts[0]));
+  for (let i = 1; i < n; i++) g.lineTo(x(i), y(pts[i]));
+  g.lineTo(x(n - 1), pad.t + H);
+  g.lineTo(x(0), pad.t + H);
+  g.closePath();
+  g.fillStyle = grad;
+  g.fill();
+
+  g.beginPath();
+  g.moveTo(x(0), y(pts[0]));
+  for (let i = 1; i < n; i++) g.lineTo(x(i), y(pts[i]));
+  g.strokeStyle = '#3fb950';
+  g.lineWidth = n > 2500 ? 1 : 1.5;
+  g.stroke();
+
+  // последняя точка
+  const lx = x(n - 1), ly = y(pts[n - 1]);
+  g.beginPath(); g.arc(lx, ly, 3.5, 0, Math.PI * 2);
+  g.fillStyle = '#3fb950'; g.fill();
+  g.strokeStyle = '#0e1116'; g.lineWidth = 2; g.stroke();
+}
+
+function drawSpec() {
+  const {g, w, h} = canvasSetup(el('spec'), 160);
+  const pad = {l: 44, r: 12, t: 14, b: 26};
+  const W = w - pad.l - pad.r, H = h - pad.t - pad.b;
+  const sp = latest && latest.spectrum ? latest.spectrum : null;
+  const freqs = sp && sp.freq ? sp.freq : [];
+  const db = sp && sp.db ? sp.db : [];
+  if (db.length < 2) {
+    g.fillStyle = '#8b949e';
+    g.font = '13px sans-serif';
+    g.fillText('данных пока нет', pad.l + 8, pad.t + 24);
+    return;
+  }
+  const maxf = sp.max_hz || freqs[freqs.length - 1] || 1;
+
+  g.strokeStyle = '#232a33';
+  g.lineWidth = 1;
+  g.fillStyle = '#8b949e';
+  g.font = '11px ui-monospace, monospace';
+  for (let i = 0; i <= 3; i++) {
+    const y = pad.t + H * i / 3;
+    g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + W, y); g.stroke();
+    const lbl = (i === 0 ? '0' : '-' + (i * 30)) + ' дБ';
+    g.fillText(lbl, pad.l - g.measureText(lbl).width - 6, y + 4);
+  }
+  for (let i = 0; i <= 4; i++) {
+    const xp = pad.l + W * i / 4;
+    g.strokeStyle = '#232a33';
+    g.beginPath(); g.moveTo(xp, pad.t); g.lineTo(xp, pad.t + H); g.stroke();
+    const fv = maxf * i / 4;
+    const lbl = maxf >= 2000 ? (fv / 1000).toFixed(1) + ' кГц'
+                             : fv.toFixed(0) + ' Гц';
+    const tw = g.measureText(lbl).width;
+    g.fillStyle = '#8b949e';
+    g.font = '10px ui-monospace, monospace';
+    g.fillText(lbl, Math.min(Math.max(xp - tw / 2, pad.l), pad.l + W - tw), pad.t + H + 14);
+  }
+  g.strokeStyle = '#30363d';
+  g.beginPath(); g.moveTo(pad.l, pad.t + H); g.lineTo(pad.l + W, pad.t + H); g.stroke();
+
+  const n = db.length;
+  const x = i => pad.l + W * (freqs[i] || 0) / maxf;
+  const y = v => pad.t + H * Math.min(1, Math.max(0, (0 - v) / 90));
+
+  const grad = g.createLinearGradient(0, pad.t, 0, pad.t + H);
+  grad.addColorStop(0, 'rgba(63,185,80,.35)');
+  grad.addColorStop(1, 'rgba(63,185,80,0)');
+  g.beginPath();
+  g.moveTo(x(0), y(db[0]));
+  for (let i = 1; i < n; i++) g.lineTo(x(i), y(db[i]));
+  g.lineTo(x(n - 1), pad.t + H);
+  g.lineTo(x(0), pad.t + H);
+  g.closePath();
+  g.fillStyle = grad;
+  g.fill();
+
+  g.beginPath();
+  g.moveTo(x(0), y(db[0]));
+  for (let i = 1; i < n; i++) g.lineTo(x(i), y(db[i]));
+  g.strokeStyle = '#3fb950';
+  g.lineWidth = 2;
+  g.stroke();
+}
+
+/* ------------------------------------------------------------------ */
+/* консоль                                                             */
+/* ------------------------------------------------------------------ */
+async function refreshConsole() {
+  try {
+    const r = await j('/api/console?n=200');
+    const pre = el('console');
+    const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+    const lines = (r.items || []).map(x =>
+      (x.iso || '').slice(11, 19) + '  [' + x.level + ']  ' + x.text);
+    pre.textContent = lines.join('\n') || 'пусто';
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+  } catch (e) {}
+}
+async function clearConsole() {
+  try {
+    await j('/api/console/clear', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: '{}'});
+  } catch (e) {}
+  refreshConsole();
+}
+
+window.addEventListener('resize', () => {
+  drawWave();
+  drawSpec();
+});
+
+loadStatus();
+pollLatest();
+refreshConsole();
+setInterval(loadStatus, 2000);
+setInterval(pollLatest, 700);
+setInterval(refreshConsole, 2000);

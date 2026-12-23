@@ -82,3 +82,9 @@ data/photos/uploads/
 
 # временное окружение KiCad/схем
 .tmp/
+
+# окно визуализации I2S (генерируемые WAV/логи/pid)
+03_gui-i2s_audio/data/
+03_gui-i2s_audio/logs/
+03_gui-i2s_audio/run/
+03_gui-i2s_audio/__pycache__/

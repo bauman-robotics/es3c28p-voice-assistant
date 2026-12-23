@@ -100,12 +100,20 @@
       <h3>Лог-анализатор</h3>
       <div class="rows" id="rows-logic">
         <div><span class="k">присутствие</span><span id="logic-presence">…</span></div>
+        <div><span class="k">I2S-сервис :8096</span><span id="i2s-state">…</span></div>
+        <div><span class="k">окно I2S</span><span><code>http://127.0.0.1:8096/</code></span></div>
+      </div>
+      <div class="actions">
+        <button id="start-i2s" onclick="audioAction('start')">▶ Запустить I2S-сервис</button>
+        <button id="stop-i2s" class="ghost" onclick="audioAction('stop')">■ Остановить</button>
+        <button class="ghost" onclick="audioAction('restart')">↻ Перезапустить</button>
+        <button id="open-i2s" class="btn ghost" onclick="openAudioWindow()">↗ Открыть окно :8096</button>
       </div>
       <div class="actions">
         <button id="open-logic" class="btn ghost" onclick="openLogicGui()">↗ Открыть PulseView</button>
         <button id="check-logic" class="ghost" onclick="checkLogic()">🔎 Проверить порты</button>
       </div>
-      <p class="muted" style="margin:8px 0 0">Родное GUI PulseView (sigrok), драйвер Saleae Logic16. Захват и визуализация — в самом PulseView; отдельного сервиса захвата в нашем супервизоре пока нет.</p>
+      <p class="muted" style="margin:8px 0 0">Сервис визуализации звука I2S (FastAPI, :8096) снимает BCLK/WS/SD с Saleae Logic16 через супервизор и строит осциллограмму/спектр. Линии анализатора выбираются в <code>03_gui-i2s_audio/config.yaml</code> (signals.bclk/ws/sd/sd_tx). Родное GUI PulseView (sigrok) остаётся для ручного разбора.</p>
     </div>
     <div class="board" id="card-stm32_old">
       <h3>STM32F411 — второе окно</h3>
@@ -261,6 +269,48 @@ async function openLogicGui() {
     $('message').textContent = 'PulseView: ошибка связи';
   }
 }
+let I2S = {running: false, url: 'http://127.0.0.1:8096/'};
+async function refreshI2s() {
+  const el = $('i2s-state');
+  if (!el) return;
+  try {
+    const r = await j('/api/i2s_audio/status');
+    I2S = r;
+    if (r.running) {
+      el.innerHTML = pill('● работает', 'ok') + ' <code>pid ' + (r.pid || '?') + '</code>';
+    } else {
+      el.innerHTML = pill('○ остановлен', '');
+    }
+    $('start-i2s').disabled = !!r.running;
+    $('stop-i2s').disabled = !r.running;
+  } catch (e) {
+    el.innerHTML = pill('ошибка', 'warn');
+  }
+}
+async function audioAction(action) {
+  const labels = {start: 'Запускаю', stop: 'Останавливаю', restart: 'Перезапускаю'};
+  $('message').textContent = (labels[action] || '') + ' I2S-сервис…';
+  try {
+    const r = await j('/api/i2s_audio/' + action, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    if (r.ok) {
+      const done = {start: 'I2S-сервис запущен', stop: 'I2S-сервис остановлен',
+                    restart: 'I2S-сервис перезапущен'};
+      $('message').textContent = (done[action] || 'Готово') +
+        (r.url ? ' — ' + r.url : '');
+    } else {
+      $('message').textContent = 'Ошибка I2S-сервиса: ' +
+        (r.detail || JSON.stringify(r.steps || r).slice(0, 300));
+    }
+    await refreshI2s();
+  } catch (e) {
+    $('message').textContent = 'I2S-сервис: ошибка связи с супервизором';
+  }
+}
+function openAudioWindow() {
+  window.open(I2S.url || 'http://127.0.0.1:8096/', '_blank', 'noopener');
+}
 async function refreshLogicPresence() {
   const el = $('logic-presence');
   if (!el) return;
@@ -297,6 +347,7 @@ async function refreshAll() {
   await refreshStatus();
   await refreshServices();
   await refreshLogicPresence();
+  await refreshI2s();
   await loadBoards();
 }
 async function copyProjectPath() {
@@ -349,6 +400,7 @@ async function closeBoardWindows() {
 refreshAll();
 setInterval(refreshServices, 2000);
 setInterval(refreshLogicPresence, 3000);
+setInterval(refreshI2s, 3000);
 setInterval(refreshStatus, 5000);
 </script>
 </body>

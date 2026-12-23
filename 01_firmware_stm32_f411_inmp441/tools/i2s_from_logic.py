@@ -68,19 +68,34 @@ def decode(names: list[str], cols: list[list[int]], bclk: str, ws: str, sd: str,
             vals.append(val)
         return vals
 
-    # Начало слота относительно фронта WS точно не известно (WS меняется за
-    # такт до старшего бита), поэтому пробуем сдвиги 0..3 и берём тот, где
-    # сигнал самый гладкий: при неверном сдвиге биты «съезжают» и получается
-    # шум с огромными скачками (так и было: 30000 вместо 700).
-    best, best_cost = [], None
+    # I2S Philips: WS меняется за такт до MSB, поэтому корректный сдвиг —
+    # обычно 1 (первый BCLK после WS falling служебный). Пробуем 0..3:
+    # берём самые гладкие по autocorr, из них — минимальную амплитуду
+    # (сдвинутое влево слово даёт тот же autocorr, но в 2 раза больше),
+    # при равенстве — сдвиг 1. Проверено на 16/32-bit захватах 2026-12-23.
+    cands = []
     for off in range(4):
         v = decode_at(off)
         if len(v) < 32:
             continue
         a = np.asarray(v, dtype=np.float64)
-        cost = np.median(np.abs(np.diff(a))) / (a.std() + 1e-9)
-        if best_cost is None or cost < best_cost:
-            best, best_cost = v, cost
+        if a.std() > 1e-9 and a.size > 1:
+            xa = a[:-1] - a[:-1].mean()
+            xb = a[1:] - a[1:].mean()
+            den = float(np.sqrt((xa * xa).sum() * (xb * xb).sum()))
+            ac = float((xa * xb).sum() / den) if den > 1e-9 else 0.0
+        else:
+            ac = 0.0
+        cands.append((off, v, float(a.std()), ac))
+    if cands:
+        max_ac = max(c[3] for c in cands)
+        pool = [c for c in cands if c[3] >= max_ac - 0.1]
+        if max_ac <= 0.05:
+            pool = [c for c in cands if c[0] == 1] or cands
+        best = min(pool, key=lambda c: (
+            round(c[2], 6), 0 if c[0] == 1 else 1, abs(c[0] - 1)))[1]
+    else:
+        best = []
     return best
 
 

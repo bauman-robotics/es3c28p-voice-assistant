@@ -528,6 +528,7 @@ function syncControls() {
   el('linesInfo').textContent =
     'BCLK D' + (sig.bclk ?? '—') + ' · WS D' + (sig.ws ?? '—') +
     ' · SD D' + (sig.sd ?? '—') +
+    ' · ADC ' + (sig.es8311_adc === null || sig.es8311_adc === undefined ? '—' : 'D' + sig.es8311_adc) +
     ' · TX ' + (sig.sd_tx === null || sig.sd_tx === undefined ? '—' : 'D' + sig.sd_tx);
 }
 

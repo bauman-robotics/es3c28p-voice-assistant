@@ -1605,7 +1605,7 @@ async def api_mic_record(body: MicRecBody) -> dict:
     port = await pick_port()
     if not port:
         raise HTTPException(409, "нет порта")
-    ms = max(200, min(int(body.ms), 30000))
+    ms = max(200, min(int(body.ms), 60000))
     gain = max(0, min(int(body.gain), 6))
 
     # ВАЖНО: все три команды — ОДНОЙ записью и БЕЗ ожидания ответов.

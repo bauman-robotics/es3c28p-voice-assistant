@@ -199,6 +199,13 @@
   остановлен. Сырые копии — в `data/saved/sine_es8311_{0db,42db}.sr`.
 - Отчёт: `docs/stm32/27_es8311_adc_vs_inmp441_sine.md`.
 
+### Текущая память и UART
+- Зафиксирована раскладка: `.data` 1388, `.bss` 127496, свободно
+  ~2188 Б; LVGL heap 32 КБ, audio ring 4096.
+- USART1 при `APP_IFACE_CDC` не инициализируется; peer-USART2 включён.
+  Добавлен флаг `PEER_UART=0`: минус ~808 Б RAM и ~2 КБ Flash.
+- Отчёт: `docs/stm32/32_memory_current.md`.
+
 ### Кольцо 4096 и освобождение RAM
 - `LV_MEM_SIZE` 40→32 КБ (live used 26%), `AUDIO_RING_SAMPLES` 1024→4096;
   сборка: `.bss` 127496, свободно ~2188 Б RAM.

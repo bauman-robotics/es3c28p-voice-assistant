@@ -175,9 +175,12 @@ MCU = $(CPU) -mthumb $(FPU) $(FLOAT-ABI)
 AS_DEFS = 
 
 # C defines
+# UART-линк со вторым МК (USART2, PA2/PA3). 0 — не собирать peer-UART.
+PEER_UART ?= 1
 C_DEFS =  \
 -DUSE_HAL_DRIVER \
 -DSTM32F411xE \
+-DENABLE_PEER_UART=$(PEER_UART) \
 -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
 $(if $(filter es8311 es8311_adc es8311_inmp441 es8311_inmp441_dma es8311_inmp441_irq inmp441_pb4,$(VARIANT)),-DBOARD_VARIANT_ES8311,-DBOARD_VARIANT_INMP441) \
   $(if $(filter es8311_inmp441 es8311_inmp441_dma es8311_inmp441_irq inmp441_pb4,$(VARIANT)),-DBOARD_INMP441_INPUT -DBOARD_ES8311_32B,) \

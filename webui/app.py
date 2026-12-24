@@ -2145,6 +2145,29 @@ async def api_assistant_ring_reset() -> dict:
     return {"ok": True, **_ring_state(a)}
 
 
+NANOVNA_SERIAL = "002E001A3535511836323431"
+
+
+async def _record_board_tag() -> str:
+    """Суффикс имени записи: stm_NanoVna / stm_Maket / esp."""
+    if BOARD != "stm32":
+        return "esp"
+    if (os.environ.get("STM32_WEBUI_INSTANCE") or "").strip().lower() == "old":
+        return "stm_NanoVna"
+    try:
+        dev = await pick_port()
+        b = await sup("GET", "/api/boards", timeout=10)
+        for item in b.get("ports", []):
+            if item.get("device") == dev:
+                serial = str(item.get("usb_serial") or "")
+                if serial == NANOVNA_SERIAL:
+                    return "stm_NanoVna"
+                break
+    except Exception:
+        pass
+    return "stm_Maket"
+
+
 @app.get("/api/assistant/ring/saved")
 async def api_assistant_ring_saved() -> dict:
     """Путь к папке сохранённых вручную записей и список файлов."""
@@ -2167,8 +2190,9 @@ async def api_assistant_ring_save() -> dict:
     if float(st.get("ring_duration") or 0) <= 0.01:
         raise HTTPException(409, "буфер записи пуст")
     RING_SAVE_DIR.mkdir(parents=True, exist_ok=True)
-    # В имени сразу видно плату: ..._esp.wav / ..._stm.wav (+ .jsonl).
-    tag = "stm" if BOARD == "stm32" else "esp"
+    # В имени сразу видно плату: ..._stm_NanoVna.wav / ..._stm_Maket.wav
+    # / ..._esp.wav (+ .jsonl). stm сохраняем, добавляя имя конкретной платы.
+    tag = await _record_board_tag()
     base = time.strftime(f"asr_ring_%Y%m%d_%H%M%S_{tag}")
     path = RING_SAVE_DIR / f"{base}.wav"
     n = 2

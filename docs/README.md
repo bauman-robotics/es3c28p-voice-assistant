@@ -20,5 +20,9 @@
 8. [08_two_stream_command_mode.md](08_two_stream_command_mode.md) — основной
    и командный потоки Vosk.
 9. [09_board_info.md](09_board_info.md) — идентификация плат, HW/FW/UID.
-10. [stm32/](stm32/README.md) — железо STM32F411: INMP441 и ES8311/NS4150B,
+
+10. [10_command_skills_agent_prompt.md](10_command_skills_agent_prompt.md) —
+    стартовый промпт для нового агента: обработка команд и навыки.
+
+11. [stm32/](stm32/README.md) — железо STM32F411: INMP441 и ES8311/NS4150B,
    распиновки и варианты аудиотракта.

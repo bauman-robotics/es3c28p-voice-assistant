@@ -88,3 +88,9 @@ data/photos/uploads/
 03_gui-i2s_audio/logs/
 03_gui-i2s_audio/run/
 03_gui-i2s_audio/__pycache__/
+
+# локальные материалы ES8311 и записи (не в git)
+data/es8311_tone_capture*.wav
+data/mic_2min/
+data/playback_volume.json
+kicad/**/*-backups/

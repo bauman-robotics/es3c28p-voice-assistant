@@ -247,8 +247,11 @@ async def probe_link(port: str) -> dict:
     отвечает в тот интерфейс, откуда пришёл запрос — то есть в CDC.
     Кадр: 0x00 + COBS([0x01]) + 0x00 = 00 02 01 00.
     """
+    # Only ask for the current offset: without "from" supervisor returns the
+    # whole 1 MB tap buffer, which periodically stalls the UART reader/USB TX.
     started = await sup("POST", "/api/uart/pull",
-                        {"port": port, "baud": BAUD}, timeout=15)
+                        {"port": port, "baud": BAUD, "from": 10 ** 9},
+                        timeout=15)
     mark = started.get("to", 0)
     t0 = time.monotonic()
     frame = bytes([0x00, 0x02, 0x01, 0x00]).hex()
@@ -728,7 +731,9 @@ async def api_host_audio_volume(body: HostVolumeBody) -> dict:
 # --------------------------------------------------------------------------- #
 
 async def _uart_mark(port: str) -> int:
-    r = await sup("POST", "/api/uart/pull", {"port": port, "baud": BAUD}, timeout=20)
+    # from=1e9 returns only the current offset, not the whole 1 MB history.
+    r = await sup("POST", "/api/uart/pull",
+                  {"port": port, "baud": BAUD, "from": 10 ** 9}, timeout=20)
     return int(r.get("to") or 0)
 
 

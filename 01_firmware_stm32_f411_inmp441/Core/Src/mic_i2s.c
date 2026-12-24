@@ -704,7 +704,7 @@ static volatile int mic_run;
 static int mic_tone_on;
 static int mic_tone_freq = 1000;
 static int mic_tone_vol = 2;       /* 0..100 %, амплитуда синуса */
-static int mic_audio_vol = 100;    /* 0..100 %, master вывода; UI STM использует assistant-громкость */
+static int mic_audio_vol = 10;     /* 0..100 %, master вывода; дефолт 10 % */
 static int mic_tone_owned;         /* тон сам запустил такт */
 
 /* Потоковое TTS/аудио в DAC. DMA циркулирует по mic_tx[512]; колбэки

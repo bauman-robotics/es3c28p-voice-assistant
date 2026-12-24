@@ -583,11 +583,14 @@
         <div class="row" style="margin-top:12px">
           <label>Громкость
             <input type="range" id="spk-vol-range" min="0" max="100" step="1"
-                   value="70" oninput="spkVolInput(this.value)">
+                   value="10" oninput="spkVolInput(this.value)">
             <input type="number" id="spk-vol-num" min="0" max="100" step="1"
-                   value="70" oninput="spkVolInput(this.value)">
-            <span class="muted" id="spk-vol-state">70 %</span>
+                   value="10" oninput="spkVolInput(this.value)">
+            <span class="muted" id="spk-vol-state">10 %</span>
           </label>
+          <button class="ghost small" id="spk-vol-save" onclick="spkSaveVolumeToBoard()"
+                  title="Сохранить громкость во flash STM32 (переживёт перезагрузку платы)">💾 Сохранить на плату</button>
+          <span class="muted" id="spk-vol-save-state"></span>
         </div>
 
         <div id="spk-phrases" class="row" style="margin-top:14px"></div>
@@ -677,10 +680,13 @@
               </select>
             </label>
             <label>Громкость ответов
-              <input type="range" id="asr-tts-vol" min="0" max="100" value="33"
+              <input type="range" id="asr-tts-vol" min="0" max="100" value="10"
                      style="vertical-align:middle" oninput="asrVolumeInput()">
-              <span class="muted" id="asr-tts-vol-val">33%</span>
+              <span class="muted" id="asr-tts-vol-val">10%</span>
             </label>
+            <button class="ghost small" id="asr-vol-save" onclick="asrSaveVolumeToBoard()"
+                    title="Сохранить громкость во flash STM32 (переживёт перезагрузку платы)">💾 Сохранить на плату</button>
+            <span class="muted" id="asr-vol-save-state"></span>
             <label>Метка микрофона
               <input type="text" id="asr-mic-marker" maxlength="20"
                      placeholder="." style="width:70px" onchange="asrSaveSettings()">
@@ -2361,6 +2367,27 @@ function asrVolumeInput() {
   clearTimeout(_ttsVolTimer);
   _ttsVolTimer = setTimeout(() => api('/api/assistant/volume', {percent: v}), 150);
 }
+async function _saveVolumeToBoard(percent, stateId) {
+  const st = $(stateId); if (st) st.textContent = 'сохраняю…';
+  try {
+    const r = await api('/api/assistant/volume', {percent: Number(percent), save: true});
+    if (st) st.textContent = r.ok
+      ? (r.saved ? ('сохранено ' + r.percent + '%') : 'не сохранено на плате')
+      : ('ошибка: ' + (r.detail || '?'));
+  } catch (e) { if (st) st.textContent = 'ошибка связи'; }
+}
+function asrSaveVolumeToBoard() {
+  const el = $('asr-tts-vol');
+  _saveVolumeToBoard(el ? el.value : 0, 'asr-vol-save-state');
+}
+function spkSaveVolumeToBoard() {
+  _saveVolumeToBoard(spkVolume, 'spk-vol-save-state');
+}
+function updateVolumeSaveButtons() {
+  for (const id of ['asr-vol-save', 'spk-vol-save']) {
+    const b = $(id); if (b) b.style.display = spkIsStm ? '' : 'none';
+  }
+}
 asrLoadVolume();
 asrLoadModels();
 asrLoadPrompts();
@@ -2540,12 +2567,13 @@ async function spkLoadSettings() {
     const s = await api('/api/state', null, 'GET');
     spkIsStm = !!(s && s.board === 'stm32');
     spkBoardLabel = spkIsStm ? 'STM32' : 'ESP32';
+    updateVolumeSaveButtons();
     const bp = document.getElementById('spk-audio-play');
     if (bp) bp.textContent = '▶ Воспроизвести на ' + spkBoardLabel;
   } catch (e) {}
   try {
     if (spkIsStm) {
-      // У STM32 одна громкость: assistant (хост), master в прошивке = 100 %.
+      // У STM32 громкость — master прошивки; /api/assistant/volume — алиас к ней.
       const a = await api('/api/assistant/volume', null, 'GET');
       if (a.ok) { spkVolume = a.percent ?? 70; spkSetVolUi(spkVolume); }
     } else {

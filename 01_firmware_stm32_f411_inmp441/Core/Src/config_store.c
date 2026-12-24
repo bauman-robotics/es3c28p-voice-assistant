@@ -27,6 +27,12 @@
 #define CFG_VERSION      1U
 #define CFG_TABLES_BYTES ((uint32_t)(TG_NY * TG_NX * 4 * 2))   /* rx + ry */
 
+/* Запись громкости — отдельно в том же секторе, после калибровки. */
+#define CFG_AUDIO_OFFSET  0x100U
+#define CFG_AUDIO_ADDR    (CFG_FLASH_ADDR + CFG_AUDIO_OFFSET)
+#define CFG_AUDIO_MAGIC   0x4C4F5641U   /* "AVOL" */
+#define CFG_AUDIO_VERSION 1U
+
 typedef struct {
     uint32_t magic;
     uint16_t version;
@@ -35,6 +41,17 @@ typedef struct {
     float    ry[TG_NY][TG_NX];
     uint32_t crc;                       /* FNV-1a по всему до crc */
 } cfg_cal_t;
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t  vol;
+    uint8_t  reserved;
+    uint32_t crc;
+} cfg_audio_t;
+
+typedef char cfg_store_layout_check[
+    (sizeof(cfg_cal_t) <= CFG_AUDIO_OFFSET) ? 1 : -1];
 
 /* FNV-1a: свой, чтобы не тянуть libc/CRC-модуль ради 172 байт. */
 static uint32_t fnv1a(const void *data, uint32_t len, uint32_t h)
@@ -52,6 +69,45 @@ static uint32_t record_crc(const cfg_cal_t *r)
     return fnv1a(r, offsetof(cfg_cal_t, crc), 2166136261U);
 }
 
+static uint32_t audio_record_crc(const cfg_audio_t *r)
+{
+    return fnv1a(r, offsetof(cfg_audio_t, crc), 2166136261U);
+}
+
+static int audio_record_valid(const cfg_audio_t *r)
+{
+    if (r->magic != CFG_AUDIO_MAGIC) return 0;
+    if (r->version != CFG_AUDIO_VERSION) return 0;
+    if (r->vol > 100U) return 0;
+    return r->crc == audio_record_crc(r);
+}
+
+static int audio_record_read(cfg_audio_t *out)
+{
+    const cfg_audio_t *r = (const cfg_audio_t *)CFG_AUDIO_ADDR;
+    if (!audio_record_valid(r)) return 0;
+    *out = *r;
+    return 1;
+}
+
+static int flash_program_words(uint32_t addr, const void *data, uint32_t len)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    HAL_FLASH_Unlock();
+    int ok = 1;
+    for (uint32_t i = 0; i < len; i += 4U) {
+        uint32_t w = 0;
+        uint32_t chunk = len - i < 4U ? len - i : 4U;
+        memcpy(&w, p + i, chunk);
+        if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, addr + i, w) != HAL_OK) {
+            ok = 0;
+            break;
+        }
+    }
+    HAL_FLASH_Lock();
+    return ok;
+}
+
 int cfg_cal_present(void)
 {
     const cfg_cal_t *r = (const cfg_cal_t *)CFG_FLASH_ADDR;
@@ -67,6 +123,13 @@ int cfg_cal_present(void)
     if (r->version != CFG_VERSION) return 0;
     if (r->size != (uint16_t)CFG_TABLES_BYTES) return 0;
     return (r->crc == record_crc(r)) ? 1 : 0;
+}
+
+uint8_t cfg_audio_vol_load(void)
+{
+    cfg_audio_t r;
+    if (audio_record_read(&r)) return (uint8_t)r.vol;
+    return (uint8_t)CFG_AUDIO_VOL_DEFAULT;
 }
 
 int cfg_cal_load(float rx[TG_NY][TG_NX], float ry[TG_NY][TG_NX])
@@ -109,6 +172,8 @@ static int cfg_erase_sector(void)
 int cfg_cal_save(const float rx[TG_NY][TG_NX], const float ry[TG_NY][TG_NX])
 {
     cfg_cal_t rec;
+    cfg_audio_t old_audio;
+    int have_audio = audio_record_read(&old_audio);
     memset(&rec, 0, sizeof(rec));
     rec.magic   = CFG_MAGIC;
     rec.version = CFG_VERSION;
@@ -119,28 +184,47 @@ int cfg_cal_save(const float rx[TG_NY][TG_NX], const float ry[TG_NY][TG_NX])
 
     if (!cfg_erase_sector()) return 0;
 
-    /* пишем по словам: минимальная гранула программирования на F4 */
-    const uint32_t *w = (const uint32_t *)&rec;
-    uint32_t words = (sizeof(rec) + 3U) / 4U;
-
-    HAL_FLASH_Unlock();
-    int ok = 1;
-    for (uint32_t i = 0; i < words; i++) {
-        HAL_StatusTypeDef st = HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,
-                                                CFG_FLASH_ADDR + i * 4U, w[i]);
-        if (st != HAL_OK) {
-            flash_log("program", 0, i);
-            ok = 0;
-            break;
-        }
+    int ok = flash_program_words(CFG_FLASH_ADDR, &rec, sizeof(rec));
+    if (ok && have_audio) {
+        ok = flash_program_words(CFG_AUDIO_ADDR, &old_audio, sizeof(old_audio));
     }
-    HAL_FLASH_Lock();
-    if (ok) flash_log("program", 1, words);
-
+    if (ok) flash_log("program", 1, (uint32_t)((sizeof(rec) + 3U) / 4U));
     return ok && cfg_cal_present();
+}
+
+int cfg_audio_vol_save(uint8_t vol)
+{
+    if (vol > 100U) vol = 100U;
+    cfg_cal_t old_cal;
+    cfg_audio_t rec;
+    int have_cal = cfg_cal_present();
+    if (have_cal) memcpy(&old_cal, (const void *)CFG_FLASH_ADDR, sizeof(old_cal));
+    memset(&rec, 0, sizeof(rec));
+    rec.magic   = CFG_AUDIO_MAGIC;
+    rec.version = CFG_AUDIO_VERSION;
+    rec.vol     = vol;
+    rec.reserved = 0;
+    rec.crc     = audio_record_crc(&rec);
+
+    if (!cfg_erase_sector()) return 0;
+    int ok = 1;
+    if (have_cal) {
+        ok = flash_program_words(CFG_FLASH_ADDR, &old_cal, sizeof(old_cal));
+    }
+    if (ok) {
+        ok = flash_program_words(CFG_AUDIO_ADDR, &rec, sizeof(rec));
+    }
+    if (ok) flash_log("program", 1, 1);
+    cfg_audio_t check;
+    return ok && (!have_cal || cfg_cal_present()) &&
+           audio_record_read(&check) && check.vol == vol;
 }
 
 void cfg_cal_erase(void)
 {
-    cfg_erase_sector();
+    cfg_audio_t old_audio;
+    int have_audio = audio_record_read(&old_audio);
+    if (cfg_erase_sector() && have_audio) {
+        (void)flash_program_words(CFG_AUDIO_ADDR, &old_audio, sizeof(old_audio));
+    }
 }

@@ -144,7 +144,14 @@ _playback_volume = _load_playback_volume()
 
 
 def _apply_playback_volume(x):
-    """Умножить PCM на громкость ответов (по умолчанию 1/3)."""
+    """Умножить PCM на громкость ответов (по умолчанию 1/3).
+
+    STM32: громкость живёт в master-регистре прошивки (сохраняется в
+    flash кнопкой «Сохранить на плату»), поэтому host-масштаб здесь не
+    применяем — иначе громкость перемножалась бы дважды.
+    """
+    if BOARD == "stm32":
+        return x
     if _playback_volume >= 0.999:
         return x
     import numpy as np
@@ -372,6 +379,7 @@ class AudioBody(BaseModel):
     rate: int | None = None
     notch: bool | None = None
     volume: int | None = None
+    save: bool = False
 
 
 class SpeakerPlayBody(BaseModel):
@@ -387,6 +395,7 @@ class SpeakerEngineBody(BaseModel):
 
 class PlaybackVolumeBody(BaseModel):
     percent: int
+    save: bool = False
 
 
 class SpeakerToneBody(BaseModel):
@@ -469,6 +478,10 @@ async def index() -> HTMLResponse:
         html = html.replace(
             "<h1>Плата <span>ESP32-S3</span> · ES3C28P · LVGL 9</h1>",
             f"<h1>{WINDOW_TITLE}</h1>")
+    else:
+        # Кнопка сохранения во flash относится к STM32; на ESP её не показываем.
+        for bid in ("asr-vol-save", "spk-vol-save"):
+            html = html.replace(f'id="{bid}"', f'id="{bid}" style="display:none"')
     # без запрета кэша браузер после обновления интерфейса показывает старую
     # страницу и «новых вкладок не видно»
     return HTMLResponse(html, headers={
@@ -892,8 +905,34 @@ async def api_audio_set(body: AudioBody) -> dict:
     if body.notch is not None:
         await mic_send(port, f"CMD:audionotch {1 if body.notch else 0}", "[AUDIO]", timeout=5.0)
     if body.volume is not None:
-        await mic_send(port, f"CMD:audiovol {int(body.volume)}", "[AUDIO]", timeout=5.0)
+        text = f"CMD:audiovol {int(body.volume)}"
+        if body.save:
+            text += " save"
+        await mic_send(port, text, "[AUDIO]", timeout=5.0)
     return await _audio_params(port)
+
+
+async def _stm32_audio_volume_get() -> int:
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта STM32")
+    p = await _audio_params(port)
+    if not p.get("ok"):
+        raise HTTPException(502, p.get("detail") or "плата не ответила на CMD:audio")
+    return int(p.get("volume", 100))
+
+
+async def _stm32_audio_volume_set(percent: int, save: bool = False) -> dict:
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта STM32")
+    text = f"CMD:audiovol {int(percent)}"
+    if save:
+        text += " save"
+    reply = await mic_send(port, text, "[AUDIO]", timeout=5.0)
+    p = await _audio_params(port)
+    return {"ok": True, "percent": int(p.get("volume", percent)),
+            "saved": bool(save and "saved=1" in reply), "detail": reply[-200:]}
 
 
 # --------------------------------------------------------------------------- #
@@ -2659,13 +2698,21 @@ async def api_es_tone(body: EsToneBody) -> dict:
 
 @app.get("/api/assistant/volume")
 async def api_assistant_volume() -> dict:
+    if BOARD == "stm32":
+        try:
+            return {"ok": True, "percent": await _stm32_audio_volume_get(),
+                    "source": "stm32-master"}
+        except HTTPException as e:
+            return {"ok": False, "detail": str(e.detail)}
     return {"ok": True, "percent": int(round(_playback_volume * 100))}
 
 
 @app.post("/api/assistant/volume")
 async def api_assistant_volume_set(body: PlaybackVolumeBody) -> dict:
-    global _playback_volume
     pct = max(0, min(100, int(body.percent)))
+    if BOARD == "stm32":
+        return await _stm32_audio_volume_set(pct, save=bool(body.save))
+    global _playback_volume
     _playback_volume = pct / 100.0
     try:
         PLAYBACK_VOLUME_CFG.parent.mkdir(parents=True, exist_ok=True)

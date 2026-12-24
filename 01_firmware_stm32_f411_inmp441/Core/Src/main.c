@@ -46,6 +46,7 @@
 #include "link_peer.h"
 #include "usb_device.h"
 #include "config.h"
+#include "config_store.h"
 
 // Include touchscreen calibration config for dot size and colors
 #include "touchscreen_calibration_screen.h"
@@ -129,6 +130,7 @@ int main(void)
 #endif
 #if ENABLE_I2S_MIC
   MIC_Init();   /* audio optional: after USB so CDC is not blocked */
+  MIC_AudioSetVol(cfg_audio_vol_load());
 #endif
 #if ENABLE_PEER_UART
   PEER_Init();   /* линк со вторым МК (USART2) */

@@ -244,12 +244,23 @@ static void handle_cmd(const char *cmd)
     if (strncmp(cmd, "audiovol", 8) == 0) {
         const char *arg = cmd + 8;
         while (*arg == ' ') arg++;
-        int vol = atoi(arg);
+        int vol = MIC_AudioGetVol();
+        char flags[16] = {0};
+        int parsed = sscanf(arg, "%d %15s", &vol, flags);
+        int save = 0;
+        if (parsed < 1 && strncmp(arg, "save", 4) == 0) {
+            save = 1;
+        } else if (parsed >= 1 && strcmp(flags, "save") == 0) {
+            save = 1;
+        }
         if (vol < 0) vol = 0;
         if (vol > 100) vol = 100;
         MIC_AudioSetVol(vol);
-        char b[64];
-        int n = snprintf(b, sizeof(b), "[AUDIO] vol=%d\r\n", MIC_AudioGetVol());
+        int saved = -1;
+        if (save) saved = cfg_audio_vol_save((uint8_t)vol);
+        char b[96];
+        int n = snprintf(b, sizeof(b), "[AUDIO] vol=%d saved=%d\r\n",
+                         MIC_AudioGetVol(), saved);
         if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
         return;
     }

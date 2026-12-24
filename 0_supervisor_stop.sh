@@ -37,11 +37,11 @@ pid="$(curl -sf --max-time 2 "$URL/api/ping" | "$PY" -c 'import json,sys; print(
 echo "останавливаю супервизор pid=${pid:-?} ($URL)"
 if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
   kill -TERM "$pid" 2>/dev/null || true
-  for _ in $(seq 1 20); do alive || break; sleep 0.1; done
+  for _ in $(seq 1 150); do alive || break; sleep 0.1; done
 fi
 if alive; then
   curl -sf --max-time 3 -X POST "$URL/api/shutdown" >/dev/null 2>&1 || true
-  for _ in $(seq 1 20); do alive || break; sleep 0.1; done
+  for _ in $(seq 1 150); do alive || break; sleep 0.1; done
 fi
 if alive && [ -n "$pid" ]; then
   kill -KILL "$pid" 2>/dev/null || true

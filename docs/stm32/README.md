@@ -44,6 +44,9 @@
 - [33_duplicate_asr_text.md](33_duplicate_asr_text.md) — дублирование
   распознанного текста из-за двух webui (8077 и 8079) на одном порту
   макета; 8079 отключён, рекомендации.
+- [34_supervisor_shutdown.md](34_supervisor_shutdown.md) — штатная
+  остановка супервизора теперь гасит webui/ассистентов/I2S/PulseView;
+  `/api/restart` сервисы сохраняет; закрытие вкладки — нет.
 - [28_es8311_asr_phase_noise.md](28_es8311_asr_phase_noise.md) — почему
   ES8311 ADC в ASR даёт шум/клиппинг: прошивка `es8311_adc` ищет фазу по
   нулевому правому каналу (INMP441), а ES8311 дублирует L/R и выбирает

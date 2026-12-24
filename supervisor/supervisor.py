@@ -1635,6 +1635,65 @@ def board_service_control(board: str, action: str) -> dict:
 
 
 
+_STOPPING = threading.Event()
+_KEEP_SERVICES_ON_STOP = False
+
+
+def _stop_child_services() -> dict:
+    """Остановить всё, что запустил supervisor, перед его выходом.
+
+    Сначала просим webui остановить ассистента/плеер (чтобы плата ушла из
+    микрофонного режима), затем гасим webui-процессы, I2S-окно и PulseView.
+    """
+    results: dict = {}
+    for port in (STM32_WEBUI_PORT, STM32_WEBUI2_PORT, ESP32_WEBUI_PORT):
+        for path in ("/api/assistant/stop", "/api/audio/player/stop"):
+            try:
+                _http_json(f"http://127.0.0.1:{port}{path}", "POST", {},
+                           timeout=1.0)
+            except Exception:                       # noqa: BLE001
+                pass
+    for instance in ("main", "old"):
+        try:
+            results[f"webui_stm32_{instance}"] = _run_stm32_script(
+                "stop.sh", {"STM32_WEBUI_INSTANCE": instance}, 30)
+        except Exception as e:                       # noqa: BLE001
+            results[f"webui_stm32_{instance}"] = {"ok": False, "detail": str(e)}
+    try:
+        results["webui_esp32"] = _run_root_script(
+            "3_webui_stop.sh", {"WEBUI_PORT": str(ESP32_WEBUI_PORT)}, 60)
+    except Exception as e:                           # noqa: BLE001
+        results["webui_esp32"] = {"ok": False, "detail": str(e)}
+    try:
+        results["i2s_audio"] = i2s_audio_control("stop")
+    except Exception as e:                           # noqa: BLE001
+        results["i2s_audio"] = {"ok": False, "detail": str(e)}
+    try:
+        results["pulseview"] = _pulseview_stop()
+    except Exception as e:                           # noqa: BLE001
+        results["pulseview"] = {"ok": False, "detail": str(e)}
+    try:
+        uart_release_all()
+    except Exception:                                # noqa: BLE001
+        pass
+    try:
+        log_event("shutdown/services", True,
+                  json.dumps(results, ensure_ascii=False)[-1500:])
+    except Exception:                                # noqa: BLE001
+        pass
+    return results
+
+
+def _shutdown_and_exit() -> None:
+    if _STOPPING.is_set():
+        return
+    _STOPPING.set()
+    if not _KEEP_SERVICES_ON_STOP:
+        _stop_child_services()
+    _cleanup()
+    os._exit(0)
+
+
 def restart_supervisor() -> dict:
     """В фоне перезапустить текущий супервизор через 1_supervisor_start.sh.
 
@@ -1650,6 +1709,7 @@ def restart_supervisor() -> dict:
     env = os.environ.copy()
     if ARGS is not None:
         env["SUP_PORT"] = str(ARGS.port)
+    global _KEEP_SERVICES_ON_STOP
     try:
         subprocess.Popen(
             ["bash", "-c", 'sleep 1; exec bash "$1"', "_", str(script)],
@@ -1659,6 +1719,9 @@ def restart_supervisor() -> dict:
         )
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "detail": str(e)}
+    # При перезапуске самого supervisor webui/ассистенты должны остаться
+    # запущенными; новый supervisor продолжит ими управлять.
+    _KEEP_SERVICES_ON_STOP = True
     log_event("restart", True, str(script))
     return {"ok": True, "detail": "перезапуск запущен (через 1 с)"}
 
@@ -2672,10 +2735,7 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "POST" and path == "/api/shutdown":
                 log_event("shutdown", True, "по HTTP")
                 self._send({"ok": True, "detail": "остановлен"})
-                def _bye() -> None:
-                    _cleanup()
-                    os._exit(0)
-                threading.Timer(0.3, _bye).start()
+                threading.Timer(0.3, _shutdown_and_exit).start()
             else:
                 self._send({"ok": False, "detail": f"нет маршрута {method} {path}"}, 404)
         except ValueError as e:
@@ -2701,9 +2761,7 @@ def _cleanup() -> None:
 
 
 def _on_term(signum, frame):
-    log_event("stop", True, f"signal {signum}")
-    _cleanup()
-    sys.exit(0)
+    _shutdown_and_exit()
 
 
 def main() -> None:

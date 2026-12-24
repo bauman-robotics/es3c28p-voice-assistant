@@ -2298,3 +2298,12 @@
 - NanoVna (INMP): noise 510.3, active 2225.2, SNR 12.79 дБ, peak 8448, clip 0 %;
 - записи: `mic_20261224_184404_esp.wav`, `mic_20261224_184404_stm_Maket.wav`,
   `mic_20261224_184404_stm_NanoVna.wav`.
+
+### Третий синхронный тест 5 с (18:45)
+- ESP32: noise 228.7, active 564.6, SNR 7.85 дБ, peak 4088, clip 0 %;
+- Maket (ES): noise 229.9, active 754.1, SNR 10.32 дБ, peak 4768, clip 0 %;
+- NanoVna (INMP): noise 176.3, active 756.9, SNR 12.66 дБ, peak 5856, clip 0 %;
+- активность фразы в этом прогоне ниже (12–17 %), поэтому абсолютные SNR ниже;
+- записи: `mic_20261224_184515_esp.wav`,
+  `mic_20261224_184515_stm_Maket.wav`,
+  `mic_20261224_184515_stm_NanoVna.wav`.

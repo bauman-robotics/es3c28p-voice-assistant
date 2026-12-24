@@ -1597,7 +1597,7 @@ def board_service_control(board: str, action: str) -> dict:
                 "STM32_WEBUI_PORT": str(webui_port),
             }
             env["STM32_PORT"] = dev
-            env["STM32_WEBUI_TITLE"] = "stm32_старая" if instance else "stm32_макет"
+            env["STM32_WEBUI_TITLE"] = "NanoVna" if instance else "stm32_макет"
             if instance:
                 env["STM32_WEBUI_INSTANCE"] = instance
             r = _run_stm32_script("start.sh", env)

@@ -6,7 +6,7 @@
 #   ARM=/path/to/.armgcc ./build.sh
 set -euo pipefail
 cd "$(dirname "$0")"
-VARIANT="${1:-${VARIANT:-inmp441}}"
+VARIANT="${1:-${VARIANT:-es8311_adc}}"
 if ! command -v arm-none-eabi-gcc >/dev/null 2>&1; then
   ARM="${ARM:-$HOME/projects/07_Manipulator_no_BLDC_motors/.armgcc}"
   export PATH="$ARM/wrap:$ARM/bin:$PATH"

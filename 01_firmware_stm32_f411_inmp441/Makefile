@@ -29,7 +29,7 @@ OPT = -O2
 # paths
 #######################################
 # Build path: от варианта платы зависит и каталог, и профиль
-VARIANT ?= inmp441
+VARIANT ?= es8311_adc
 ifeq ($(VARIANT),es8311)
 BUILD_DIR = build/es8311
 else ifeq ($(VARIANT),es8311_adc)

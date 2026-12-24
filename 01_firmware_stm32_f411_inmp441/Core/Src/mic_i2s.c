@@ -708,9 +708,9 @@ static int mic_audio_vol = 100;    /* 0..100 %, master вывода; UI STM ис
 static int mic_tone_owned;         /* тон сам запустил такт */
 
 /* Потоковое TTS/аудио в DAC. DMA циркулирует по mic_tx[512]; колбэки
- * заполняют половины из кольца. Кольцо 1024 сэмпла = 64 мс при 16 кГц,
- * поэтому host шлёт маленькие пачки с паузами (см. _send_audio в webui). */
-#define AUDIO_RING_SAMPLES 1024U
+ * заполняют половины из кольца. Кольцо 4096 сэмплов ≈ 245 мс при 16.7 кГц;
+ * LVGL-куча уменьшена 40→32 КБ, чтобы освободить под него RAM. */
+#define AUDIO_RING_SAMPLES 4096U
 static uint16_t audio_ring[AUDIO_RING_SAMPLES];
 static volatile uint16_t audio_head;
 static volatile uint16_t audio_tail;

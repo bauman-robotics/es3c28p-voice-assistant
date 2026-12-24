@@ -945,14 +945,12 @@ async def _send_audio(port: str, pcm: bytes, rate: int) -> None:
                   {"port": port, "baud": BAUD, "hex": begin.hex()}, timeout=30)
     if not r.get("ok", False):
         raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
-    # STM32: кольцо всего 1024 сэмпла (64 мс) и SRAM впритык, поэтому
-    # отправляем маленькие пачки по 512 сэмплов с реальным темпом.
-    # ESP32: большое кольцо, можно отправлять пачками по 4096 байт.
+    # STM32: кольцо 4096 × 16 бит (245 мс). Пачка 4096 байт = 2048
+    # отсчётов, prebuffer=1 заполняет ring двумя пачками. ESP32 — 4096.
     is_stm = (BOARD == "stm32")
-    chunk_bytes = 1024 if is_stm else 4096
+    chunk_bytes = 4096
     chunks = [pcm[i:i + chunk_bytes] for i in range(0, len(pcm), chunk_bytes)]
-    # STM32: два первых чанка (64 мс) заполняют кольцо до старта, дальше
-    # темп; без prebuffer=1 тон/речь прерывались на стыках HTTP-запросов.
+    # STM32: prebuffer=1 — две пачки по 2048 заполняют кольцо 4096.
     prebuffer = 1 if is_stm else 7
     for idx, chunk in enumerate(chunks):
         frames = []
@@ -966,10 +964,10 @@ async def _send_audio(port: str, pcm: bytes, rate: int) -> None:
             raise HTTPException(502, r.get("detail") or "ошибка записи в порт")
         elapsed = time.monotonic() - t0
         if idx >= prebuffer:
-            # Небольшой запас 2%: при 12% плата не успевала разбирать
-            # USB-пачки, и длинная фраза могла оборваться. 2% компенсируют
-            # накопление задержек sleep,но не переполняют приёмное кольцо.
-            await asyncio.sleep(max(0.0, (len(chunk) / 2.0) / rate * 0.98 - elapsed))
+            # Для STM32 держим темп 1.0: кольцо уже заполнено первой пачкой;
+            # для ESP32 оставлен прежний запас 0.98.
+            pace = 1.0 if is_stm else 0.98
+            await asyncio.sleep(max(0.0, (len(chunk) / 2.0) / rate * pace - elapsed))
     end = _audio_frame(bytes([0x09]))
     r = await sup("POST", "/api/uart/write",
                   {"port": port, "baud": BAUD, "hex": end.hex()}, timeout=30)
@@ -1331,12 +1329,11 @@ class AudioPlayer:
                 self._proc = proc
                 await self._begin(self._rate)
                 idx = 0
-                # STM32: кольцо 1024 сэмпла (61 мс). Большие чанки 2048 и
-                # prebuffer=7 переполняли кольцо/давали паузы 122 мс → звук
-                # «прерывался». TTS уже шлёт 512/prebuffer=1; делаем так же.
+                # STM32: кольцо 4096 сэмплов; пачка 2048, prebuffer=1
+                # (две пачки заполняют ring), темп 1.0.
                 is_stm = (BOARD == "stm32")
                 prebuffer = 1 if is_stm else 7
-                chunk_samples = 512 if is_stm else 2048
+                chunk_samples = 2048
                 last_save = time.monotonic()
                 while True:
                     if gen != self._gen or self._stop:
@@ -1387,8 +1384,9 @@ class AudioPlayer:
                     self._sent += n
                     elapsed = time.monotonic() - t0
                     if idx >= prebuffer:
+                        pace = 1.0 if is_stm else 0.98
                         await asyncio.sleep(max(
-                            0.0, (n / float(self._rate)) * 0.98 - elapsed))
+                            0.0, (n / float(self._rate)) * pace - elapsed))
                     idx += 1
                     if time.monotonic() - last_save > 2.0:
                         _save_progress(self.name, self._sent / float(self._rate))

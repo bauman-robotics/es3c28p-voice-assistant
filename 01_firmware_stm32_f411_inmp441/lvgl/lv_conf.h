@@ -42,7 +42,7 @@
 
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
     /*Size of the memory available for `lv_malloc()` in bytes (>= 2kB)*/
-    #define LV_MEM_SIZE (40 * 1024U)          /*[bytes] — использовано ~9 КБ */
+    #define LV_MEM_SIZE (32 * 1024U)          /*[bytes] — live usage ~9.8 КБ (26%), 8 КБ отдано под audio ring */
 
     /*Size of the memory expand for `lv_malloc()` in bytes*/
     #define LV_MEM_POOL_EXPAND_SIZE 0

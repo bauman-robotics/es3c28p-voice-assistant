@@ -240,13 +240,8 @@ async def pick_port() -> str | None:
     return devs[0] if devs else None
 
 
-async def probe_link(port: str) -> dict:
-    """Проверить связь с платой бинарным PING (COBS-кадр прямо в порт).
-
-    Текстовые ответы уходят в UART, которого может не быть, а PING плата
-    отвечает в тот интерфейс, откуда пришёл запрос — то есть в CDC.
-    Кадр: 0x00 + COBS([0x01]) + 0x00 = 00 02 01 00.
-    """
+async def _probe_once(port: str) -> dict:
+    """Один PING-обмен с платой; без побочных действий."""
     # Only ask for the current offset: without "from" supervisor returns the
     # whole 1 MB tap buffer, which periodically stalls the UART reader/USB TX.
     started = await sup("POST", "/api/uart/pull",
@@ -271,6 +266,34 @@ async def probe_link(port: str) -> dict:
                     "rtt_ms": round((time.monotonic() - t0) * 1000, 1),
                     "reply": "PING ok"}
     return {"ok": False, "port": port, "detail": "плата не ответила за 1.2 с"}
+
+
+async def probe_link(port: str) -> dict:
+    """Проверить связь; при залипании USB CDC TX переоткрыть UART хоста.
+
+    Долгий поток оставляет у STM32 tx_busy=1: команда PING уходит, но
+    USB IN не завершается. Переоткрытие порта/DTR (тот же путь, что
+    uart_release_all + setDTR) сбрасывает tx_busy без сброса МК. Делаем
+    это один раз при таймауте и повторяем PING, чтобы окно не показывало
+    ложное «плата не ответила» навсегда.
+    """
+    r = await _probe_once(port)
+    if r.get("ok") or BOARD != "stm32":
+        return r
+    try:
+        # Supervisor closes tap/writer and re-opens the CDC with DTR/RTS;
+        # on STM32 this executes CDC_Control_FS -> tx_busy=0, cdc_ready=1.
+        rec = await sup("POST", "/api/esp/reset", {"port": port}, timeout=15)
+    except Exception as e:                           # noqa: BLE001
+        rec = {"ok": False, "detail": str(e)}
+    if not rec.get("ok"):
+        return r
+    await asyncio.sleep(0.3)
+    r2 = await _probe_once(port)
+    if r2.get("ok"):
+        r2["recovered"] = True
+        return r2
+    return r2
 
 
 

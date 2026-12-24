@@ -1268,7 +1268,8 @@ async function checkLink() {
   try {
     const r = await api('/api/link', null, 'GET');
     if (r.ok) {
-      pill('p-link', `связь: есть · ${r.rtt_ms} мс · ${r.port}`, 'ok');
+      pill('p-link', `связь: есть${r.recovered ? ' · восстановлено' : ''} · ${r.rtt_ms} мс · ${r.port}`, 'ok');
+      if (r.recovered) readBoardInfo();
     } else {
       pill('p-link', 'связь: нет' + (r.detail ? ' · ' + r.detail : ''), 'err');
     }

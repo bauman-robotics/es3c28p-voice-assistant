@@ -50,6 +50,8 @@
 - [35_audio_profile_flash.md](35_audio_profile_flash.md) — громкость 10 %,
   x32, PGA/ADC и 0x44 сохраняются во flash STM32 и восстанавливаются после
   сброса; кнопки в ES8311/Ассистент/Спикер.
+- [36_new_es_mic_tuning.md](36_new_es_mic_tuning.md) — новый микрофон на ES:
+  свип PGA/ADC, выбран PGA30/ADC24, сравнение SNR с прошлыми ES и INMP.
 - [28_es8311_asr_phase_noise.md](28_es8311_asr_phase_noise.md) — почему
   ES8311 ADC в ASR даёт шум/клиппинг: прошивка `es8311_adc` ищет фазу по
   нулевому правому каналу (INMP441), а ES8311 дублирует L/R и выбирает

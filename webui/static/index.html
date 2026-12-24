@@ -15,9 +15,12 @@
   body{margin:0;background:var(--bg);color:var(--fg);
        font:14px/1.45 "Noto Sans","Segoe UI",system-ui,sans-serif}
   a{color:var(--link)}
-  header{display:flex;align-items:center;gap:12px;padding:10px 18px;background:var(--panel);
-         border-bottom:1px solid var(--line);flex-wrap:wrap;position:sticky;top:0;z-index:20}
-  header h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.2px}
+  header{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:10px 18px;
+         background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+  .header-row{display:flex;align-items:center;gap:12px;min-width:0}
+  .header-main .pills{flex:1 1 0;min-width:0;flex-wrap:nowrap;overflow:hidden}
+  .header-actions{justify-content:flex-end}
+  header h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.2px;flex:0 0 auto}
   header h1 span{color:var(--green);font-weight:800}
   .pills{display:flex;gap:6px;flex-wrap:wrap}
   .pill{padding:3px 9px;border-radius:3px;background:var(--panel2);border:1px solid var(--line);
@@ -25,6 +28,8 @@
   .pill.ok{background:var(--green-l);border-color:#3d5223;color:#9fc45f}
   .pill.err{background:#33201d;border-color:#5a2b25;color:#e08b7d}
   .pill b{color:inherit;font-weight:700}
+  .header-main .pills > *{flex:0 0 auto}
+  .header-main #p-boardinfo{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
   .spacer{flex:1}
   button{background:var(--green);color:#fff;border:0;border-radius:3px;padding:7px 12px;
          font:600 13px "Noto Sans",system-ui,sans-serif;cursor:pointer}
@@ -167,6 +172,7 @@
 <body>
 
 <header>
+  <div class="header-row header-main">
   <h1>Плата <span>ESP32-S3</span> · ES3C28P · LVGL 9</h1>
   <div class="pills">
     <div class="pill" id="p-sup">супервизор: …</div>
@@ -182,10 +188,13 @@
     <button class="ghost small" id="check-board-id" onclick="checkBoardId()" title="Проверить имя платы, UID и USB-серийник">🔎 Проверить идентификатор платы</button>
     <div class="pill" id="p-boardinfo">плата: …</div>
   </div>
-  <div class="spacer"></div>
-  <button class="ghost small" onclick="resetBoard()" title="Аппаратный сброс ESP32 (HardReset). Настройки webui и прошивка не сбрасываются">Сброс</button>
-  <button class="small" onclick="flashBoard()" title="Собрать прошивку и записать её в ESP32">Собрать и прошить</button>
-  <button class="ghost small" onclick="refreshPorts()" title="Опросить порты и связь с платой">⟳ Обновить порты</button>
+  </div>
+  <div class="header-row header-actions">
+    <div class="spacer"></div>
+    <button class="ghost small" onclick="resetBoard()" title="Аппаратный сброс ESP32 (HardReset). Настройки webui и прошивка не сбрасываются">Сброс</button>
+    <button class="small" onclick="flashBoard()" title="Собрать прошивку и записать её в ESP32">Собрать и прошить</button>
+    <button class="ghost small" onclick="refreshPorts()" title="Опросить порты и связь с платой">⟳ Обновить порты</button>
+  </div>
 </header>
 
 <div class="tabs">

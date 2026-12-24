@@ -2282,3 +2282,12 @@
   файлов остаётся как был).
 - NanoVna определяется по UID/окну :8079; новая STM32 — как Maket.
 - Проверено на NanoVna: сохранено `asr_ring_…_stm_NanoVna.wav`.
+
+### Синхронная запись 5 с с трёх плат (18:40)
+- ESP32: noise median 313.8, active RMS 1922.5, SNR 15.75 дБ, peak 10393, clip 0 %;
+- Maket (ES8311 ADC, новая STM32): noise 291.3, active 2138.3, SNR 17.31 дБ, peak 11936, clip 0 %;
+- NanoVna (INMP PB4): noise 337.6, active 2294.1, SNR 16.64 дБ, peak 13056, clip 0 %;
+- записи: `mic_20261224_184000_esp.wav`, `mic_20261224_184000_stm_Maket.wav`,
+  `mic_20261224_184000_stm_NanoVna.wav`;
+- имена WAV микрофона теперь содержат суффикс платы (`_esp`, `_stm_Maket`,
+  `_stm_NanoVna`), чтобы две STM32 не перезаписывали файлы.

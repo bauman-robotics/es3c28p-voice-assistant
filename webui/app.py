@@ -1717,9 +1717,11 @@ async def api_mic_record(body: MicRecBody) -> dict:
         return {"ok": False, "detail": "не удалось получить отсчёты",
                 "samples": len(samples)}
 
-    # WAV + статистика
+    # WAV + статистика. Суффикс платы не даёт двум STM32 перезаписать
+    # файл друг друга при одновременной записи в общую папку.
     MIC_DIR.mkdir(parents=True, exist_ok=True)
-    name = time.strftime("mic_%Y%m%d_%H%M%S.wav")
+    tag = await _record_board_tag()
+    name = time.strftime(f"mic_%Y%m%d_%H%M%S_{tag}.wav")
     path = MIC_DIR / name
     import wave
     import struct

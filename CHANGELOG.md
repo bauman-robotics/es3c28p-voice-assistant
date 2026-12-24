@@ -2291,3 +2291,10 @@
   `mic_20261224_184000_stm_NanoVna.wav`;
 - имена WAV микрофона теперь содержат суффикс платы (`_esp`, `_stm_Maket`,
   `_stm_NanoVna`), чтобы две STM32 не перезаписывали файлы.
+
+### Повтор синхронной записи 5 с (18:44)
+- ESP32: noise 263.9, active 1661.0, SNR 15.98 дБ, peak 6652, clip 0 %;
+- Maket (ES): noise 321.7, active 1942.3, SNR 15.62 дБ, peak 7808, clip 0 %;
+- NanoVna (INMP): noise 510.3, active 2225.2, SNR 12.79 дБ, peak 8448, clip 0 %;
+- записи: `mic_20261224_184404_esp.wav`, `mic_20261224_184404_stm_Maket.wav`,
+  `mic_20261224_184404_stm_NanoVna.wav`.

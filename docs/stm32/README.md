@@ -1,5 +1,9 @@
 # STM32F411: документация по железу
 
+- [37_mic_measurements_report.md](37_mic_measurements_report.md) — итоговый
+  отчёт: три синхронные 5-с записи (ESP32/Maket/NanoVna), I2S-тон,
+  настройка PGA/ADC, текущее состояние плат и профилей.
+
 - [01_two_mics_inmp441_es8311.md](01_two_mics_inmp441_es8311.md) — варианты
   аудиотракта: INMP441, ES8311/NS4150B, две I2S-линии, AEC/шумоподавление.
 - [02_es8311_f411_connections.txt](02_es8311_f411_connections.txt) — таблица

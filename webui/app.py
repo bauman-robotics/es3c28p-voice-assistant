@@ -908,7 +908,7 @@ async def api_audio_set(body: AudioBody) -> dict:
         text = f"CMD:audiovol {int(body.volume)}"
         if body.save:
             text += " save"
-        await mic_send(port, text, "[AUDIO]", timeout=5.0)
+        await mic_send(port, text, "[AUDIO]", timeout=15.0)
     return await _audio_params(port)
 
 
@@ -929,7 +929,7 @@ async def _stm32_audio_volume_set(percent: int, save: bool = False) -> dict:
     text = f"CMD:audiovol {int(percent)}"
     if save:
         text += " save"
-    reply = await mic_send(port, text, "[AUDIO]", timeout=5.0)
+    reply = await mic_send(port, text, "[AUDIO]", timeout=15.0)
     p = await _audio_params(port)
     return {"ok": True, "percent": int(p.get("volume", percent)),
             "saved": bool(save and "saved=1" in reply), "detail": reply[-200:]}
@@ -2655,6 +2655,41 @@ async def api_es_reg(body: EsRegBody) -> dict:
     if "ES8311:REG" not in text:
         raise HTTPException(502, "плата не ответила на запись регистра")
     return {"ok": True, "reg": body.reg, "value": body.value}
+
+
+@app.post("/api/es/save")
+async def api_es_save() -> dict:
+    """Сохранить текущие PGA/ADC/усиление/громкость/0x44 в flash STM32."""
+    _es_require_stm()
+    port = await pick_port()
+    if not port:
+        raise HTTPException(409, "нет порта STM32")
+    a = await _get_assistant()
+    gain = max(0, min(int(a.gain), 6))
+    try:
+        regs = await _es_regs_now(port)
+    except HTTPException as e:
+        raise HTTPException(502, "не удалось прочитать ES8311: " + str(e.detail))
+    pga = max(0, min(int(regs.get("pga", 0)), 10))
+    adc = max(0, min(int(regs.get("adc", 0)), 7))
+    chan = 0x18
+    try:
+        text = await _es_cmd(port, "CMD:esreg 0x44", needle="ES8311:REG", timeout=4.0)
+        m = re.search(r"ES8311:REG\s+0x44=0x([0-9A-Fa-f]{2})", text)
+        if m:
+            chan = int(m.group(1), 16)
+    except HTTPException:
+        pass
+    try:
+        params = await _audio_params(port)
+        vol = int(params.get("volume", 10))
+    except HTTPException as e:
+        raise HTTPException(502, "не удалось прочитать громкость: " + str(e.detail))
+    cmd = f"CMD:audiosave {vol} {gain} {pga} {adc} {chan}"
+    reply = await mic_send(port, cmd, "[AUDIO]", timeout=15.0)
+    saved = "saved=1" in reply
+    return {"ok": True, "saved": saved, "vol": vol, "gain": gain,
+            "pga": pga, "adc": adc, "chan": chan, "detail": reply[-300:]}
 
 
 @app.post("/api/es/gain")

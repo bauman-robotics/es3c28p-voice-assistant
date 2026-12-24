@@ -46,7 +46,7 @@ static inline void mic_tx_put(unsigned i, int16_t v)
 #endif
 static int mic_use_half;
 static int mic_raw_all;    /* micraw отдаёт все куски, включая нули */
-static int mic_gain_shift = 0;   /* цифровое усиление: 0..6 (x1..x64), как GAIN_SHIFT у BPI */
+static int mic_gain_shift = 5;   /* цифровое усиление: 0..6 (x1..x64), дефолт x32 */
 static uint16_t last_hi;   /* старшая половина текущего слота */   /* 0 — старшая половина 32-битного слота, 1 — младшая */
 /* Блокирующий приём и опрос DR используют одну и ту же память: для
  * ES8311+INMP DMA-варианта это экономит 1 КБ SRAM (BSS почти впритык). */

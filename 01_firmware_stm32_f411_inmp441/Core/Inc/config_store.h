@@ -27,14 +27,25 @@ int cfg_cal_save(const float rx[TG_NY][TG_NX], const float ry[TG_NY][TG_NX]);
 /** Стереть пользовательскую калибровку (возврат к заводской). */
 void cfg_cal_erase(void);
 
-/* Громкость аудиотракта STM32 (0..100 %) хранится в том же секторе 7
- * отдельной записью ПОСЛЕ калибровки; калибровка при этом сохраняется. */
-#define CFG_AUDIO_VOL_DEFAULT 10
+/* Аудио-профиль STM32 хранится в том же секторе 7 отдельной записью
+ * ПОСЛЕ калибровки; калибровка при этом сохраняется. */
+#define CFG_AUDIO_VOL_DEFAULT  10
+#define CFG_AUDIO_GAIN_DEFAULT 5    /* x32, gain_shift=5 */
+#define CFG_AUDIO_PGA_DEFAULT  6    /* 18 дБ */
+#define CFG_AUDIO_ADC_DEFAULT  4    /* 24 дБ */
+#define CFG_AUDIO_CHAN_DEFAULT 0x18 /* 0x44: только левый канал */
 
-/** Загрузить сохранённую громкость; 10, если записи нет/она повреждена. */
+/** Загрузить все сохранённые аудио-параметры; при отсутствии записи —
+ *  дефолты. */
+void cfg_audio_load_all(uint8_t *vol, uint8_t *gain, uint8_t *pga,
+                        uint8_t *adc, uint8_t *chan);
+
+/** Записать весь аудио-профиль во flash, сохранив калибровку тача. */
+int cfg_audio_save_all(uint8_t vol, uint8_t gain, uint8_t pga,
+                       uint8_t adc, uint8_t chan);
+
+/** Совместимость со старыми вызовами: только громкость. */
 uint8_t cfg_audio_vol_load(void);
-
-/** Записать громкость во flash, сохранив пользовательскую калибровку. */
 int cfg_audio_vol_save(uint8_t vol);
 
 /** Есть ли во флеше пользовательская калибровка (без загрузки таблицы). */

@@ -31,7 +31,7 @@
 #define CFG_AUDIO_OFFSET  0x100U
 #define CFG_AUDIO_ADDR    (CFG_FLASH_ADDR + CFG_AUDIO_OFFSET)
 #define CFG_AUDIO_MAGIC   0x4C4F5641U   /* "AVOL" */
-#define CFG_AUDIO_VERSION 1U
+#define CFG_AUDIO_VERSION 2U
 
 typedef struct {
     uint32_t magic;
@@ -46,9 +46,22 @@ typedef struct {
     uint32_t magic;
     uint16_t version;
     uint8_t  vol;
+    uint8_t  gain;
+    uint8_t  pga;
+    uint8_t  adc;
+    uint8_t  chan;
     uint8_t  reserved;
     uint32_t crc;
 } cfg_audio_t;
+
+/* Старая (v1) запись содержала только громкость. */
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t  vol;
+    uint8_t  reserved;
+    uint32_t crc;
+} cfg_audio_v1_t;
 
 typedef char cfg_store_layout_check[
     (sizeof(cfg_cal_t) <= CFG_AUDIO_OFFSET) ? 1 : -1];
@@ -78,7 +91,8 @@ static int audio_record_valid(const cfg_audio_t *r)
 {
     if (r->magic != CFG_AUDIO_MAGIC) return 0;
     if (r->version != CFG_AUDIO_VERSION) return 0;
-    if (r->vol > 100U) return 0;
+    if (r->vol > 100U || r->gain > 6U || r->pga > 10U ||
+        r->adc > 7U || r->chan > 0x3FU) return 0;
     return r->crc == audio_record_crc(r);
 }
 
@@ -88,6 +102,35 @@ static int audio_record_read(cfg_audio_t *out)
     if (!audio_record_valid(r)) return 0;
     *out = *r;
     return 1;
+}
+
+static int audio_record_v1_read(cfg_audio_v1_t *out)
+{
+    const cfg_audio_v1_t *r = (const cfg_audio_v1_t *)CFG_AUDIO_ADDR;
+    if (r->magic != CFG_AUDIO_MAGIC || r->version != 1U ||
+        r->vol > 100U) return 0;
+    if (r->crc != fnv1a(r, offsetof(cfg_audio_v1_t, crc), 2166136261U))
+        return 0;
+    *out = *r;
+    return 1;
+}
+
+void cfg_audio_load_all(uint8_t *vol, uint8_t *gain, uint8_t *pga,
+                        uint8_t *adc, uint8_t *chan)
+{
+    *vol = CFG_AUDIO_VOL_DEFAULT;
+    *gain = CFG_AUDIO_GAIN_DEFAULT;
+    *pga = CFG_AUDIO_PGA_DEFAULT;
+    *adc = CFG_AUDIO_ADC_DEFAULT;
+    *chan = CFG_AUDIO_CHAN_DEFAULT;
+    cfg_audio_t r;
+    if (audio_record_read(&r)) {
+        *vol = r.vol; *gain = r.gain; *pga = r.pga;
+        *adc = r.adc; *chan = r.chan;
+        return;
+    }
+    cfg_audio_v1_t old;
+    if (audio_record_v1_read(&old)) *vol = old.vol;
 }
 
 static int flash_program_words(uint32_t addr, const void *data, uint32_t len)
@@ -127,9 +170,9 @@ int cfg_cal_present(void)
 
 uint8_t cfg_audio_vol_load(void)
 {
-    cfg_audio_t r;
-    if (audio_record_read(&r)) return (uint8_t)r.vol;
-    return (uint8_t)CFG_AUDIO_VOL_DEFAULT;
+    uint8_t vol, gain, pga, adc, chan;
+    cfg_audio_load_all(&vol, &gain, &pga, &adc, &chan);
+    return vol;
 }
 
 int cfg_cal_load(float rx[TG_NY][TG_NX], float ry[TG_NY][TG_NX])
@@ -192,9 +235,14 @@ int cfg_cal_save(const float rx[TG_NY][TG_NX], const float ry[TG_NY][TG_NX])
     return ok && cfg_cal_present();
 }
 
-int cfg_audio_vol_save(uint8_t vol)
+int cfg_audio_save_all(uint8_t vol, uint8_t gain, uint8_t pga,
+                       uint8_t adc, uint8_t chan)
 {
     if (vol > 100U) vol = 100U;
+    if (gain > 6U) gain = 6U;
+    if (pga > 10U) pga = 10U;
+    if (adc > 7U) adc = 7U;
+    if (chan > 0x3FU) chan = 0x18U;
     cfg_cal_t old_cal;
     cfg_audio_t rec;
     int have_cal = cfg_cal_present();
@@ -203,7 +251,10 @@ int cfg_audio_vol_save(uint8_t vol)
     rec.magic   = CFG_AUDIO_MAGIC;
     rec.version = CFG_AUDIO_VERSION;
     rec.vol     = vol;
-    rec.reserved = 0;
+    rec.gain    = gain;
+    rec.pga     = pga;
+    rec.adc     = adc;
+    rec.chan    = chan;
     rec.crc     = audio_record_crc(&rec);
 
     if (!cfg_erase_sector()) return 0;
@@ -217,7 +268,17 @@ int cfg_audio_vol_save(uint8_t vol)
     if (ok) flash_log("program", 1, 1);
     cfg_audio_t check;
     return ok && (!have_cal || cfg_cal_present()) &&
-           audio_record_read(&check) && check.vol == vol;
+           audio_record_read(&check) &&
+           check.vol == vol && check.gain == gain && check.pga == pga &&
+           check.adc == adc && check.chan == chan;
+}
+
+int cfg_audio_vol_save(uint8_t vol)
+{
+    uint8_t old_vol, gain, pga, adc, chan;
+    cfg_audio_load_all(&old_vol, &gain, &pga, &adc, &chan);
+    (void)old_vol;
+    return cfg_audio_save_all(vol, gain, pga, adc, chan);
 }
 
 void cfg_cal_erase(void)

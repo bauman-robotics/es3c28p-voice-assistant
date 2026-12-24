@@ -47,6 +47,7 @@
 #include "usb_device.h"
 #include "config.h"
 #include "config_store.h"
+#include "es8311.h"
 
 // Include touchscreen calibration config for dot size and colors
 #include "touchscreen_calibration_screen.h"
@@ -130,7 +131,13 @@ int main(void)
 #endif
 #if ENABLE_I2S_MIC
   MIC_Init();   /* audio optional: after USB so CDC is not blocked */
-  MIC_AudioSetVol(cfg_audio_vol_load());
+  uint8_t a_vol, a_gain, a_pga, a_adc, a_chan;
+  cfg_audio_load_all(&a_vol, &a_gain, &a_pga, &a_adc, &a_chan);
+  MIC_AudioSetVol(a_vol);
+  MIC_SetGainShift(a_gain);
+  ES8311_SetPGA(a_pga);
+  ES8311_SetAdcScale(a_adc);
+  ES8311_WriteReg(0x44, a_chan);
 #endif
 #if ENABLE_PEER_UART
   PEER_Init();   /* линк со вторым МК (USART2) */

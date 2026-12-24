@@ -241,6 +241,32 @@ static void handle_cmd(const char *cmd)
         if (n > 0) chat_send_raw((const uint8_t *)b, (uint32_t)n);
         return;
     }
+    if (strncmp(cmd, "audiosave", 9) == 0) {
+        int vol = MIC_AudioGetVol(), gain = 5, pga = 6, adc = 4, chan = 0x18;
+        int n = sscanf(cmd + 9, "%d %d %d %d %d", &vol, &gain, &pga, &adc, &chan);
+        if (n < 4) {
+            chat_send("[AUDIO] audiosave: нужна строка vol gain pga adc [chan]\r\n");
+            return;
+        }
+        if (vol < 0) vol = 0; if (vol > 100) vol = 100;
+        if (gain < 0) gain = 0; if (gain > 6) gain = 6;
+        if (pga < 0) pga = 0; if (pga > 10) pga = 10;
+        if (adc < 0) adc = 0; if (adc > 7) adc = 7;
+        if (chan < 0) chan = 0; if (chan > 0x3F) chan = 0x18;
+        MIC_AudioSetVol(vol);
+        MIC_SetGainShift(gain);
+        ES8311_SetPGA(pga);
+        ES8311_SetAdcScale(adc);
+        ES8311_WriteReg(0x44, (uint8_t)chan);
+        int saved = cfg_audio_save_all((uint8_t)vol, (uint8_t)gain,
+                                       (uint8_t)pga, (uint8_t)adc, (uint8_t)chan);
+        char b[128];
+        int k = snprintf(b, sizeof(b),
+                         "[AUDIO] saved=%d vol=%d gain=%d pga=%d adc=%d chan=0x%02X\r\n",
+                         saved, vol, gain, pga, adc, (unsigned)chan);
+        if (k > 0) chat_send_raw((const uint8_t *)b, (uint32_t)k);
+        return;
+    }
     if (strncmp(cmd, "audiovol", 8) == 0) {
         const char *arg = cmd + 8;
         while (*arg == ' ') arg++;

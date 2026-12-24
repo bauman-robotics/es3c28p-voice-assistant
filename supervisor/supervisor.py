@@ -51,6 +51,10 @@ PIDFILE = HERE / "run" / (f"supervisor-{INSTANCE}.pid" if INSTANCE else "supervi
 
 STM32_PROJECT = Path(os.environ.get(
     "STM32_PROJECT", "/home/ypc/projects/31_Dsh_ili9341_stm32f411"))
+# Вторую STM32 (NanoVna) узнаём по UID, а не по порядку портов:
+# иначе при одной подключённой старой плате она попадает в основное окно.
+STM32_OLD_SERIAL = "002E001A3535511836323431"
+STM32_NEW_SERIAL = "002B004D3535511836323431"
 STM32_WEBUI_DIR = PROJ / "stm32_webui"
 STM32_WEBUI_PORT = int(os.environ.get("STM32_WEBUI_PORT", "8077"))
 STM32_WEBUI2_PORT = int(os.environ.get("STM32_WEBUI2_PORT", "8079"))
@@ -998,15 +1002,21 @@ def webui_control(action: str, body: dict | None = None) -> dict:
 
 def _board_device(board: str) -> str:
     for p in _ports():
-        if _byid_board(p) == board:
-            return p["device"]
+        if _byid_board(p) != board:
+            continue
+        # Основная STM32 — новая плата; NanoVna (UID 002E…) идёт отдельно.
+        if board == "stm32" and _byid_serial(p) == STM32_OLD_SERIAL:
+            continue
+        return p["device"]
     return ""
 
 
 def _second_stm_device() -> str:
-    """Второй STM32 в списке портов (плата на старой прошивке)."""
-    devs = [p["device"] for p in _ports() if _byid_board(p) == "stm32"]
-    return devs[1] if len(devs) > 1 else ""
+    """NanoVna: вторая STM32, узнаём по UID, а не по порядку портов."""
+    for p in _ports():
+        if _byid_board(p) == "stm32" and _byid_serial(p) == STM32_OLD_SERIAL:
+            return p["device"]
+    return ""
 
 
 def _http_json(url: str, method: str = "GET", payload: dict | None = None,
